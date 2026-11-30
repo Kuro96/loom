@@ -92,16 +92,19 @@ export function BoundConversation({ target, retain, SessionProvider, renderSlot,
   const [error, setError] = useState(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     setReference(null); setError(null);
     let owned;
-    try { owned = retain(target); }
-    catch (reason) { setError(reason); return; }
-    owned.ready.then(
-      () => { if (active) setReference(owned); },
-      reason => { if (active) setError(reason); },
-    );
-    return () => { active = false; owned.release(); };
+    async function connect() {
+      const reference = await retain(target, signal);
+      if (signal.aborted) { reference.release(); return; }
+      owned = reference;
+      await reference.ready;
+      if (!signal.aborted) setReference(reference);
+    }
+    connect().catch(reason => { if (!signal.aborted) setError(reason); });
+    return () => { controller.abort(); owned?.release(); };
   }, [target, retain, attempt]);
   if (error) return <ErrorNotice error={error} onRetry={() => setAttempt(value => value + 1)} />;
   if (!reference) return <Empty>正在连接原生会话…</Empty>;

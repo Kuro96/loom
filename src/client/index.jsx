@@ -26,7 +26,11 @@ export function apply(ctx) {
   const injected = {
     api,
     previewNavigation: navigation,
-    retain: id => ctx.sessions.retain(id, { source: 'loomConversation' }),
+    retain: async (id, signal) => {
+      if (!Object.hasOwn(ctx.sessions.list.getSnapshot().byId, id)) await ctx.sessions.refresh();
+      signal.throwIfAborted();
+      return ctx.sessions.retain(id, { source: 'loomConversation', signal, facets: { conversation: true } });
+    },
     openMain: navigation.open,
     WorkspaceReader: props => <WorkspaceReader {...props} views={views} />,
     readFile: readWorkspaceFile(ctx.remote.workspaceFiles, (id,path,signal)=>convert(id,path,signal)),
