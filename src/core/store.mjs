@@ -725,6 +725,46 @@ export class LoomStore {
   }
   getWorkspace(id) { return this.#get('workspace',id); }
   getWork(id) { return this.#get('work',id); }
+  getIntent(id) { return this.#get('intent',id); }
+  prepareIntentContinuation(input,sessionId,cursor=-1,replaceRequestId) {
+    return this.#transaction(()=>{
+      const intent=this.#required('intent',input.intentId);
+      this.#workspace(input.workspaceId);
+      if(intent.workspaceId===input.workspaceId && intent.continuation &&
+         (input.expectedVersion===intent.version || input.expectedVersion===intent.continuation.expectedVersion)) return intent;
+      this.#version({...intent,version:intent.version??1},input,true);
+      requireValue(intent.status==='pending','请求已关联工作','CONFLICT');
+      requireValue(!intent.continuation || intent.continuation.requestId===replaceRequestId,'总控还在处理原项目，请等原对话回复后再变更项目','CONFLICT');
+      if(intent.workspaceId!==input.workspaceId) {
+        intent.workspaceId=input.workspaceId;
+        intent.projectSelection={actor:{kind:'user'},at:now()};
+      }
+      intent.version=input.expectedVersion+1;
+      intent.continuation={sessionId,requestId:randomUUID(),cursor,expectedVersion:input.expectedVersion};
+      return this.#put('intent',intent);
+    });
+  }
+  moveIntentContinuation(intentId,previous,sessionId,cursor) {
+    return this.#transaction(()=>{
+      const intent=this.#required('intent',intentId);
+      const current=intent.continuation;
+      requireValue(intent.status==='pending' && current?.requestId===previous.requestId && current.sessionId===previous.sessionId && !current.acceptedAt,
+        '请求已变化，请重新打开后继续','CONFLICT');
+      intent.continuation={...current,sessionId,cursor};
+      return this.#put('intent',intent);
+    });
+  }
+  acceptIntentContinuation(intentId,requestId,sessionId) {
+    return this.#transaction(()=>{
+      const intent=this.#required('intent',intentId);
+      requireValue(intent.continuation?.requestId===requestId && intent.continuation.sessionId===sessionId,'请求已变化，请重新打开后继续','CONFLICT');
+      if(!intent.continuation.acceptedAt) {
+        intent.continuation.acceptedAt=now();
+        return this.#put('intent',intent);
+      }
+      return intent;
+    });
+  }
   getWorkForSession(sessionId) {
     text(sessionId,'会话ID');
     const row=this.#db.prepare(`SELECT body FROM works WHERE json_extract(body,'$.sessionId')=?
@@ -1045,6 +1085,7 @@ export class LoomStore {
       const intent=this.#required('intent',input.intentId);this.#workspace(input.workspaceId);
       this.#version({...intent,version:intent.version??1},input,true);
       requireValue(intent.status==='pending','请求已关联工作','CONFLICT');
+      requireValue(!intent.continuation || intent.workspaceId===input.workspaceId,'请通过继续处理变更项目','CONFLICT');
       intent.workspaceId=input.workspaceId;intent.version=input.expectedVersion+1;
       intent.projectSelection={actor,at:timestamp};
       return this.#put('intent',intent);

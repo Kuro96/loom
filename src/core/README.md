@@ -67,6 +67,8 @@ Workflow 的运行进度由 use 中的 Work 派生。定义更新作用于后续
 | workflow.setKnowledge | `{workflowId,knowledge,expectedVersion?}`，兼容的定义知识编辑入口；legacy 来源只读。 |
 | settings.update | `{roleModels?,context?,permissionPreset?,busAutoStart?,expectedVersion?}`，仅用户，按字段合并设置。 |
 
+工作台「继续处理」调用 `loom/continueIntent`，一次确认项目并把原请求交给当前总控。请求保存本次提交的原生会话与投递 ID；同次重试复用投递身份。原生接收后返回原会话入口，核对结果或缺失信息在该对话反馈。记录关联新提案或既有工作后退出待澄清列表。
+
 `stageInputs` 按 `(stageId,name)` 修改本次使用的步骤输入。例如 `stageInputs:[{stageId:'upload',name:'manifest',value:['批次A.csv']}]` 会在 `use.definitionSnapshot` 的 upload 步骤新增或替换静态值 `manifest`。省略的输入保持原值；`value:null` 表示显式空值。参数引用通过 `parameters` 修改，上游输出引用由依赖工作提供。仅修改本次输入时保留 `workflowId/workflowVersion`；与完整 `definition` 同时提交时，先采用新定义，再应用覆盖。
 
 每条覆盖须指定已有步骤、合法输入名和 JSON 值，同一命令的 `(stageId,name)` 须唯一。覆盖数组和合并后的定义分别受 256 KiB 限制，合并后每步最多 100 项输入。任一条无效时整个命令回滚。确认后，具体工作和执行均使用已保存的快照。

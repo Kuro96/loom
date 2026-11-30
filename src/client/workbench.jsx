@@ -79,10 +79,10 @@ export function LoomPanel(props) {
   const showingPage = Boolean(surface && !confirmations.has(surface.kind));
   const viewScope = useMemo(() => ({ workspaceId, tab, selectedId, selectedFlowId, selectedUseId, selectedStageId, statusFilter, workflowFilter, workDepth, mobilePane, managing }),
     [workspaceId, tab, selectedId, selectedFlowId, selectedUseId, selectedStageId, statusFilter, workflowFilter, workDepth, mobilePane, managing]);
-  const currentView = useRef(null), currentSurface = useRef(null), action = useRef(null);
+  const currentView = useRef(null), currentSurface = useRef(null), action = useRef(null), nextPaneNotice = useRef('');
   useLayoutEffect(() => {
     currentView.current = viewScope;
-    action.current = null; setBusy(false); setActionError(null); setNotice('');
+    action.current = null; setBusy(false); setActionError(null); setNotice(nextPaneNotice.current); nextPaneNotice.current = '';
     return () => { currentView.current = null; };
   }, [viewScope]);
   useLayoutEffect(() => { currentSurface.current = surface; }, [surface]);
@@ -471,9 +471,17 @@ export function LoomPanel(props) {
         {surface?.kind === 'useWorkflow' && <UseWorkflow key={surface.proposal?.id ?? surface.workflow.id} workflow={surface.workflow} proposal={surface.proposal} fromDetail={surface.fromDetail} api={api} execute={execute} workspaces={workspaces} catalog={catalog} defaultModel={snapshot.settings.roleModels.worker} defaultPermission={snapshot.settings.permissionPreset} onProposed={inSurface(showProposal)} onClose={inSurface(leaveEditor)} />}
         {surface?.kind === 'proposal' && <ProposalDialog key={`${surface.proposal.id}:${surface.proposal.version}`} proposal={surface.proposal} api={api} execute={execute} workspaces={workspaces} catalog={catalog} onClose={inSurface(closeSurface)} onEdit={proposal => openPage({ kind: 'useWorkflow', proposal })} onEditDefinition={proposal => openPage({ kind: 'editProposal', proposal })} onDetails={selectedUseId === surface.proposal.id ? undefined : inSurface(proposal => { openUse(proposal); closeSurface(); })} onConfirmed={inSurface(confirmedUse)} />}
         {surface?.kind === 'consent' && <ConsentDialog work={surface.work} catalog={catalog} workspaces={workspaces} api={api} onClose={inSurface(closeSurface)} onApproved={inSurface(refresh)} />}
-        {surface?.kind === 'intent' && <PendingRequestPage key={surface.intent.id} intent={surface.intent} projects={workspaces.filter(item => item.workspaceId !== status.context.workspaceId)} execute={execute} onClose={inSurface(closeSurface)}
-          onReadback={inSurface(intent => setSurface(current => current === surface ? {...current,intent:newest(current.intent,intent)} : current))}
-          onConversation={inSurface(() => { closeSurface(); setMobilePane('chat'); })} />}
+        {surface?.kind === 'intent' && <PendingRequestPage key={surface.intent.id} intent={surface.intent} projects={workspaces.filter(item => item.workspaceId !== status.context.workspaceId)}
+          continueIntent={request => api.rpc('continueIntent', request)} onClose={inSurface(closeSurface)}
+          onConversation={inSurface((sessionId, submitted) => {
+            if (sessionId && sessionId !== target) return openMain(sessionId, { ...origin(), trail });
+            closeSurface(); setMobilePane('chat');
+            if (submitted) {
+              const message = '已交给总控，进展和回复会在对话中显示。';
+              if (mobilePane === 'chat') setNotice(message);
+              else nextPaneNotice.current = message;
+            }
+          })} />}
       </section>
     </div>
     {surface?.kind === 'manage' && <ManageConfirmation key={surface.key} api={api} action={surface} workspaces={workspaces} onClose={inSurface(closeSurface)}

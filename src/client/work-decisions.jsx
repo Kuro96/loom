@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { Badge, ErrorNotice, Field, InlinePage, WorkspacePicker } from './components.jsx';
 import { projectName } from './project-navigation.jsx';
 import { SummaryText, workWaitReason } from './work-result.jsx';
-import { createCommandMemo } from './state.mjs';
 
 const actions = {
   proposal: ['本批工作等待确认执行', '核对执行'],
@@ -35,34 +34,36 @@ export function WorkRow({ row, workspaceId, workflowFilter, workflows, workspace
 export function PendingRequests({ rows, workspaces, onOpen }) {
   if (!rows.length) return null;
   return <section aria-label="待澄清请求"><h3 className="loom-group-title">待澄清请求</h3>{rows.map(({ intent }) => <div className="loom-decision-row" key={intent.id}>
-    <div className="loom-request-summary"><strong>{intent.text}</strong><small>{intent.workspaceId ? `${projectName(workspaces, intent.workspaceId)} · 等待协调提案` : '等待确定所属项目'}</small></div>
+    <div className="loom-request-summary"><strong>{intent.text}</strong><small>{intent.workspaceId ? `${projectName(workspaces, intent.workspaceId)} · ${intent.continuation?.acceptedAt ? '已交给总控' : '待交给总控'}` : '等待确定所属项目'}</small></div>
     <button type="button" onClick={() => onOpen(intent)}>查看请求</button>
   </div>)}</section>;
 }
 
-export function PendingRequestPage({ intent, projects, execute, onReadback, onClose, onConversation }) {
+export function PendingRequestPage({ intent, projects, continueIntent, onClose, onConversation }) {
   const [workspaceId, setWorkspaceId] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(null);
-  const [commandFor] = useState(createCommandMemo);
+  const selected = workspaceId || intent.workspaceId;
+  const submitted = selected === intent.workspaceId && Boolean(intent.continuation?.acceptedAt);
   const choices = projects.map(project => projects.some(other => other.workspaceId !== project.workspaceId && other.title === project.title)
     ? { ...project, title: `${project.title} · ${project.path}` } : project);
   async function submit(event) {
     event.preventDefault();
-    if (!workspaceId || busy) return;
+    if (!selected || submitted || busy) return;
     setBusy(true); setError(null);
     try {
-      const saved = await execute(commandFor({ type: 'intent.assignProject', intentId: intent.id, workspaceId, expectedVersion: intent.version ?? 1 }));
-      onReadback(saved);
+      const receipt = await continueIntent({ intentId: intent.id, workspaceId: selected, expectedVersion: intent.version ?? 1 });
+      await onConversation(receipt.sessionId, true);
     } catch (reason) { setError(reason); }
     finally { setBusy(false); }
   }
   return <InlinePage title="核对请求归属" onBack={onClose} busy={busy}>
     <h3>原请求</h3><SummaryText>{intent.text}</SummaryText>
     {intent.workspaceId && <p>所属项目：{projectName(choices, intent.workspaceId)}</p>}
+    <p className="loom-hint">{intent.continuation?.acceptedAt ? '已交给总控。请在协调对话查看回复或补充信息。' : '交给总控后，可在原对话查看核对结果和下一步。'}</p>
     <form onSubmit={submit}>
       <ErrorNotice error={error} />
       <Field label={intent.workspaceId ? '更改项目' : '所属项目'}><WorkspacePicker workspaces={choices} value={workspaceId} onChange={setWorkspaceId} disabled={busy} /></Field>
-      <footer><button type="submit" className="loom-primary" disabled={!workspaceId || workspaceId === intent.workspaceId || busy}>确认所属项目</button>
-        <button type="button" disabled={busy} onClick={onConversation}>回协调对话</button></footer>
+      <footer>{!submitted && <button type="submit" className="loom-primary" disabled={!selected || busy}>{busy ? '正在交给总控…' : selected === intent.workspaceId ? '继续处理' : '确认项目并继续'}</button>}
+        <button type="button" disabled={busy} onClick={() => onConversation(intent.continuation?.sessionId, false)}>{intent.continuation?.acceptedAt ? '查看协调对话' : '回协调对话'}</button></footer>
     </form>
   </InlinePage>;
 }

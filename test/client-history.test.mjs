@@ -28,7 +28,7 @@ new Function('require', 'module', 'exports', bundle.outputFiles[0].text)(require
 
 const { LoomPanel } = module.exports;
 
-async function mount(t, { bus = { sessionId: 'bus-1', segment: 1 }, context = { status: 'idle', workspaceId: 'control' }, statusGate, statusError, works = [], sessionsGate, store, readWorkGate, commandGate, query, onRPC, command = request => store.command(request, { kind: 'user' }), catalog = { groups: [] }, previewNavigation, renderSlot = name => React.createElement('div', { 'data-native-slot': name }, React.createElement('button', null, 'native send')) } = {}) {
+async function mount(t, { bus = { sessionId: 'bus-1', segment: 1 }, context = { status: 'idle', workspaceId: 'control' }, statusGate, statusError, works = [], sessionsGate, store, readWorkGate, commandGate, query, onRPC, continueIntent, command = request => store.command(request, { kind: 'user' }), catalog = { groups: [] }, previewNavigation, renderSlot = name => React.createElement('div', { 'data-native-slot': name }, React.createElement('button', null, 'native send')) } = {}) {
   let health = { bus, context, engine: { ready: true, running: false, faulted: false } };
   const opened = [], retained = [], released = [];
   const entries = [{ type: 'event', event: { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'old intent' }] } } }];
@@ -43,6 +43,7 @@ async function mount(t, { bus = { sessionId: 'bus-1', segment: 1 }, context = { 
       if (method === 'snapshot') return { ...snapshot, works: page(request), workflows: store ? store.query({ kind: 'workflow', workspaceId: request.workspaceId, limit: 100 }) : { items: [], total: 0, nextCursor: null }, bus: health.bus, ...(store ? { uses: store.query({ kind: 'use', ...(request.workspaceId ? { workspaceId: request.workspaceId } : {}), limit: 100 }), settings: store.getSettings(), workspaces: store.query({ kind: 'workspace' }).items } : { uses: { items: [], total: 0, nextCursor: null } }) };
       if (method === 'query') return query ? query(request) : store ? store.query(request) : { items: [], total: 0, nextCursor: null };
       if (method === 'models') return catalog;
+      if (method === 'continueIntent') return continueIntent(request);
       if (method === 'command') {
         const result = await command(request);
         return commandGate ? commandGate(request, result) : result;
@@ -458,22 +459,27 @@ test('a delayed native session lookup yields to loading more work', async t => {
   assert.equal(rowCount(), 26);
 });
 
-test('selecting a project from a pending request preserves the request for its coordinator', async t => {
+test('confirming a pending request returns to the same coordinator with the delivery receipt', async t => {
   const store = database(t), agent = { kind: 'agent', sessionId: 'bus-1' };
   const original = store.command({ type: 'intent.create', text: '整理客户发来的第二批图' }, agent);
-  const view = await mount(t, { store });
+  const view = await mount(t, { store, previewNavigation: { current: { mobilePane: 'work' } }, continueIntent: request => {
+    const { id, continuation } = store.prepareIntentContinuation(request, 'bus-1');
+    return { intent: store.acceptIntentContinuation(id, continuation.requestId, 'bus-1'), ...continuation };
+  } });
   const click = label => act(async () => { assert.ok(view.button(label), label); return view.button(label).props.onClick(); });
   await click('查看请求');
   assert.match(JSON.stringify(view.renderer.toJSON()), /整理客户发来的第二批图/);
   assert.equal(store.query({ kind: 'intent' }).items[0].workspaceId, null);
   await act(async () => view.renderer.root.findByProps({ 'aria-label': '所属项目' }).props.onChange({ target: { value: 'project' } }));
+  assert.ok(view.button('确认项目并继续'));
   await act(async () => view.renderer.root.findByType('form').props.onSubmit({ preventDefault() {} }));
   const saved = store.query({ kind: 'intent' }).items[0];
   assert.deepEqual([saved.id, saved.status, saved.workspaceId, saved.text], [original.id, 'pending', 'project', original.text]);
   assert.equal(store.query({ kind: 'work' }).total, 0);
   assert.equal(store.query({ kind: 'use' }).total, 0);
   assert.throws(() => store.command({ type: 'intent.assignProject', intentId: original.id, expectedVersion: saved.version, workspaceId: 'project' }, agent), { code: 'FORBIDDEN' });
-  await click('回协调对话');
+  assert.match(JSON.stringify(view.renderer.toJSON()), /已交给总控/);
+  assert.equal(Boolean(view.button('回协调对话')),false);
   assert.deepEqual(view.retained, ['bus-1']);
   assert.deepEqual(view.released, []);
   const { use } = store.command({type:'use.create',workspaceId:'project',definition:{title:'第二批图',stages:[{id:'sort',title:'整理'}]}},agent);
@@ -481,6 +487,29 @@ test('selecting a project from a pending request preserves the request for its c
   await click('刷新');
   assert.equal(Boolean(view.button('查看请求')),false);
   assert.equal(store.getUse(use.id).status,'proposed');
+});
+
+test('an already assigned request keeps a failed delivery visible and retries the same input', async t => {
+  const store = database(t), user = { kind: 'user' }, calls = [];
+  const original = store.command({ type: 'intent.create', text: '核对待处理材料' }, { kind: 'agent', sessionId: 'bus-1' });
+  const assigned = store.command({ type: 'intent.assignProject', intentId: original.id, workspaceId: 'project', expectedVersion: 1 }, user);
+  const view = await mount(t, { store, continueIntent: request => {
+    const { id, continuation } = store.prepareIntentContinuation(request, 'bus-1');
+    calls.push(continuation.requestId);
+    if (calls.length === 1) throw new Error('总控连接超时');
+    return { intent: store.acceptIntentContinuation(id, continuation.requestId, 'bus-1'), ...continuation };
+  } });
+  await act(async () => view.button('查看请求').props.onClick());
+  assert.equal(view.button('继续处理').props.disabled, false);
+  const submit = () => act(async () => view.renderer.root.findByType('form').props.onSubmit({ preventDefault() {} }));
+  await submit();
+  assert.match(JSON.stringify(view.renderer.toJSON()), /总控连接超时/);
+  assert.equal(store.getIntent(assigned.id).workspaceId, 'project');
+  assert.equal(Boolean(view.button('继续处理')), true);
+  await submit();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0], calls[1]);
+  assert.match(JSON.stringify(view.renderer.toJSON()), /已交给总控/);
 });
 
 test('the same complete project catalog drives both tabs, even with a work referencing a retired source', async t => {

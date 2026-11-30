@@ -65,6 +65,66 @@ async function initialize(ctx,config,bindingReady,directory,controlPath) {
   engine.start();
   ctx.effect(()=>()=>engine.dispose(),'loom: dispatcher');
 
+  const intentSubmissions=new Map();
+  function continueIntent(input) {
+    const key=input.intentId;
+    const running=intentSubmissions.get(key);
+    if(running) {
+      if(running.workspaceId!==input.workspaceId || running.expectedVersion!==input.expectedVersion)
+        throw contextError('CONFLICT','这条请求正在投递，请等总控收到后再操作');
+      return running.result;
+    }
+    const result=submitIntent(input).finally(()=>intentSubmissions.delete(key));
+    intentSubmissions.set(key,{workspaceId:input.workspaceId,expectedVersion:input.expectedVersion,result});
+    return result;
+  }
+  async function observeIntent({sessionId,requestId,cursor}) {
+    const {state,records}=await engine.native.eventsSince(sessionId,cursor);
+    const admitted=records.findIndex(({event})=>event.type==='user/message' && event.data.source.rpcId===requestId);
+    const queued=state.queue?.some(item=>item.rpcId===requestId) ?? false;
+    const ended=admitted>=0 && records.slice(admitted+1).some(({event})=>event.type==='turn/end');
+    return {state,delivered:queued || admitted>=0,ended};
+  }
+  async function submitIntent(input) {
+    const {intentId,workspaceId,expectedVersion}=input;
+    if(typeof intentId!=='string' || typeof workspaceId!=='string' || !Number.isSafeInteger(expectedVersion) || expectedVersion<1)
+      throw contextError('INVALID','须提供待处理请求、所属项目和请求版本');
+    const project=ctx.workspaceRegistry.get(workspaceId);
+    if(!project || workspaceId===workspace.workspaceId) throw contextError('WORKSPACE_REQUIRED','须选择所属项目');
+    const old=store.getIntent(intentId);
+    if(!old) throw contextError('NOT_FOUND','找不到待处理请求');
+    const savedReceipt=old.workspaceId===workspaceId ? old.continuation : null;
+    if((old.version??1)!==expectedVersion && savedReceipt?.expectedVersion!==expectedVersion) throw contextError('CONFLICT','请求已变化，请重新打开后继续');
+    if(savedReceipt?.acceptedAt) return {intent:old,sessionId:savedReceipt.sessionId,requestId:savedReceipt.requestId};
+    const receiptFor=(intent,{sessionId,requestId})=>({intent,sessionId,requestId});
+    if(savedReceipt && old.status==='resolved' && (await observeIntent(savedReceipt)).delivered)
+      return receiptFor(store.acceptIntentContinuation(intentId,savedReceipt.requestId,savedReceipt.sessionId),savedReceipt);
+    if(old.status!=='pending') throw contextError('CONFLICT','请求已关联工作');
+    let replaceRequestId;
+    if(old.continuation && !savedReceipt) {
+      const reviewed=await observeIntent(old.continuation);
+      const undelivered=!old.continuation.acceptedAt && !reviewed.delivered && !reviewed.state.running && !reviewed.state.queue?.length;
+      if(!reviewed.ended && !undelivered) throw contextError('CONFLICT','总控还在处理原项目，请等原对话回复后再变更项目');
+      replaceRequestId=old.continuation.requestId;
+    }
+    const current=await context.ensureBus();
+    let confirmed=store.prepareIntentContinuation(input,current.sessionId,engine.native.liveCursor(current.sessionId),replaceRequestId);
+    if(confirmed.continuation.sessionId!==current.sessionId) {
+      const prior=confirmed.continuation;
+      const observed=await observeIntent(prior);
+      if(observed.delivered) return receiptFor(store.acceptIntentContinuation(intentId,prior.requestId,prior.sessionId),prior);
+      if(observed.state.running || observed.state.queue?.length)
+        throw contextError('LOOM_INTENT_DELIVERY_UNCONFIRMED','原协调对话仍有活动，请稍后重试');
+      confirmed=store.moveIntentContinuation(intentId,prior,current.sessionId,engine.native.liveCursor(current.sessionId));
+    }
+    const {sessionId,requestId,acceptedAt}=confirmed.continuation;
+    if(!acceptedAt) {
+      const receipt=await engine.native.prompt(sessionId,requestId,
+        `已确认所属项目「${project.title}」。请继续处理：${confirmed.text}\n续办的是 ${intentId}（用 loom_query 的 intent 详情按 ID 确认项目和请求状态，不要选同名请求）。先核对该项目已有的资料和获准使用的来源；在本对话回复核对结果、已生成的工作提案，或确切还缺什么。`);
+      if(receipt.accepted!==true) throw contextError('LOOM_INTENT_DELIVERY_UNCONFIRMED','总控尚未确认收到请求，请重试');
+    }
+    return receiptFor(store.acceptIntentContinuation(intentId,requestId,sessionId),confirmed.continuation);
+  }
   const status=()=>({version:'0.1.1',directory,bus:context.getBus(),context:context.getStatus(),engine:engine.status()});
   const handlers={
     status:()=>status(),
@@ -80,6 +140,7 @@ async function initialize(ctx,config,bindingReady,directory,controlPath) {
     },
     query:payload=>store.query(payload),
     checkDeletion:payload=>store.checkDeletion(payload),
+    continueIntent,
     preview:payload=>previewTarget(store,controlPath,ctx.workspaceRegistry,payload),
     manualDraft:(payload, signal)=>draftFromManual({
       workspace:typeof payload.workspaceId==='string' && payload.workspaceId!==workspace.workspaceId ? ctx.workspaceRegistry.get(payload.workspaceId) : null,
