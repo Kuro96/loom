@@ -29,7 +29,10 @@ export function inject({ preview, read, readBytes, renderOffice, endpoints = {} 
     inject(keys, bind) { if (renderOffice) bind({remote:{officeKit:{render:renderOffice}},effect(){}}); },
     fileDrag:{actions:{}}, locale:{bind:()=>key=>key},
     documentPreviews:{candidates(path){const kind={md:'markdown',js:'code',html:'html',png:'image',pdf:'pdf',xlsx:'excel',docx:'office',pptx:'office'}[path.split('.').pop().toLowerCase()];return kind?[{id:`@deepseek-ai/dsh-client-ui-sidebar-documentpreview/${kind}`}]:[];}},
-    slots: { inject(name, mount) { if (name === 'main') [...mount()]; else mount(); }, register(options, component) {
+    slots: { inject(name, mount) {
+      if (name === 'main') [...mount()];
+      if (name === 'shell.overlay') mount();
+    }, register(options, component) {
       if (options.key === 'loom') { main = options.inject; Panel = component; }
       if (options.id === 'loom.session-return') returnActions.push({options, Component:component});
     } },

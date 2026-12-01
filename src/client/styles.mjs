@@ -144,8 +144,14 @@ button.loom-danger-text{color:var(--dsw-alias-state-error-primary)}
 .loom-chat-header>select{flex:1;min-width:0;width:0;background:var(--dsw-alias-bg-module-platform);border:0;border-radius:var(--dsw-radius-sm);color:var(--loom-text);font:13px/20px var(--dsw-font-family);padding:6px 8px}
 .loom-session-controls select{flex:1;width:0;font-size:12px;padding:5px}
 .loom-session-controls button{font-size:12px;white-space:nowrap;padding:4px 7px}
-.loom-conversation-body{display:flex;flex:1;min-height:0;min-width:0;position:relative;overflow:hidden}
+.loom-conversation-body{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;position:relative;overflow:hidden}
 .loom-conversation-body[hidden]{display:none}
+.loom-conversation-tabs{display:flex;flex:none;align-items:center;gap:12px;min-width:0;padding:0 16px;border-bottom:.5px solid var(--dsw-alias-border-l3)}
+.loom-conversation-tabs>[role=tablist]{display:flex;gap:12px;min-width:0}
+.loom-conversation-tabs [role=tab]{position:relative;min-width:0;padding:8px 8px 7px;border:0;background:transparent;color:var(--dsw-alias-label-tertiary);font:500 13px/16px var(--dsw-font-family);cursor:pointer}
+.loom-conversation-tabs [role=tab]>span{display:block;max-width:88px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.loom-conversation-tabs [aria-selected=true],.loom-conversation-tabs [data-active=true]{color:var(--dsw-alias-state-business-primary)}
+.loom-conversation-tabs [aria-selected=true]::after{content:'';position:absolute;inset:auto 8px -1px;height:2px;border-radius:2px;background:currentColor}
 .loom-page{position:absolute;inset:0;display:flex;flex-direction:column;min-width:0;background:var(--loom-bg);container:loom-surface / inline-size}
 .loom-page>header>button{flex:none}
 .loom-page-body{flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain}
