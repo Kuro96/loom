@@ -90,7 +90,7 @@ export async function saveSettings(execute, api, payload, expectedVersion, onRea
         const resolved = field === 'roleModels' && key === 'review' && value === null ? confirmed.roleModels.bus : value;
         if (JSON.stringify(actual) !== JSON.stringify(resolved)) throw new Error('设置保存后读回不一致，已显示当前保存值。');
       }
-    } else if (confirmed[field] !== expected) throw new Error('设置保存后读回不一致，已显示当前保存值。');
+    } else if (JSON.stringify(confirmed[field]) !== JSON.stringify(expected)) throw new Error('设置保存后读回不一致，已显示当前保存值。');
   }
   return confirmed;
 }

@@ -151,7 +151,7 @@ export function commandSummary(result,config) {
 
 const REPORT_GUIDANCE='跟进时，用 loom_query 查询本项目 kind:work、categories:["interaction"] 及用户所指的工作。按 workId 查询 run，按 reportCallId 核对本次已选报告、等待原因和预验收证据；用有界详情读完整内容。处理需要用户决定的工作时（区别于只读进度查询），总控必须用 work.addReport:{workId,runId,expectedVersion,title,document:{english,chinese},idempotencyKey?} 追加独立的决定说明；需要归纳时可追加综合报告。查看 work.documents 避免重复。结合证据写清选项及影响，优先使用可用且适用的报告技能，先用简短英文陈述，再忠实译为中文。实施者原文与总控说明分开保留，预验收结论仅作证据。';
 
-const PROPOSAL_GUIDANCE='项目、目标和关键输入明确时，先核对既有工作和可用工作流；有适用工作流用 workflow.start，否则用 use.create。同一轮只发布一批新工作。要求先审阅时传 reviewRequired:true。发布后按回执说明已排队或待确认。仅在用户要求复用模板时保存工作流。重复请求展示既有记录，追加要求沿用目标和版本。进度查询、讨论及聊天草稿使用只读路径。缺少会改变结果的关键事实时，复用或保存 intent.create，再询问所缺信息；找到目标后用 intent.resolve 关联。';
+const PROPOSAL_GUIDANCE='项目和目标明确后先查可用工作流及重复工作。咨询时给建议；要求执行时，有适用工作流用 workflow.start，否则按现有线索用 use.create 派发一次性工作。可由项目执行者定位的材料，把查找与核对列为首步和交付。同一轮只发布一批。要求先审阅时传 reviewRequired:true，发布后按回执报告状态。用户要求保存时才建模板。重复请求展示既有记录，追加要求沿用目标和版本。只有第一步也取决于用户决定时，才以用户原话保存或复用 intent.create 并询问；派发后用 intent.resolve 关联。';
 
 export const BUS_TOOL_GUIDANCE = `面向用户统一使用“项目、工作、工作流”。项目对应原生Workspace；工作完成一组具体输入的目标；工作流保存可复用步骤说明。use是内部提案和工作归组记录。
 ${PROPOSAL_GUIDANCE}普通回执说明项目、工作和下一步；影响决定时再列出相关检查或权限。工作台与总控读取同一份持久记录。

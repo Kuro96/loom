@@ -5,6 +5,7 @@ import { investigationSessionId } from './investigation.mjs';
 import { isUserCleanupCommand, definitionSchema, parameterValues, readPath, checksSchema, declarations, inputsSchema, bounded, reportSchema, documentSchema, zonedTime } from './schema.mjs';
 
 const tables = {work:'works',workflow:'workflows',run:'runs',event:'events',intent:'intents',workspace:'workspaces',control:'controls',use:'uses'};
+export const DEFAULT_BUS_SKILLS=Object.freeze(['cooperative-answering']);
 const workLaneSQL = `CASE WHEN json_type(w.body,'$.investigation')='object' AND ${investigationConsentSQL('w.body')}
   THEN 'investigation' ELSE 'write' END`;
 const occupiedSlotSQL = `EXISTS(SELECT 1 FROM runs r WHERE r.workspaceId=w.workspaceId AND r.status IN ${activeRunSQL}
@@ -784,7 +785,7 @@ export class LoomStore {
   getRun(id) { return this.#get('run',id); }
   #settings() {
     const row=this.#db.prepare('SELECT body FROM settings WHERE id=1').get();
-    return row?{permissionPreset:null,busAutoStart:true,...JSON.parse(row.body)}:{version:0,permissionPreset:null,busAutoStart:true,roleModels:{bus:null,review:null,worker:null,acceptance:null},context:{debug:false}};
+    return {version:0,permissionPreset:null,busAutoStart:true,busSkills:[...DEFAULT_BUS_SKILLS],roleModels:{bus:null,review:null,worker:null,acceptance:null},context:{debug:false},...(row && JSON.parse(row.body))};
   }
   getSettings() {
     const settings=this.#settings();
@@ -1054,6 +1055,10 @@ export class LoomStore {
     if(input.type==='settings.update') {
       requireValue(actor.kind==='user','设置须由用户修改','FORBIDDEN');
       const settings=this.#settings(); this.#version(settings,input);
+      if(input.busSkills!==undefined) {
+        requireValue(Array.isArray(input.busSkills) && input.busSkills.every(name=>typeof name==='string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)),'总控技能须为 DSH 技能名称列表');
+        settings.busSkills=[...new Set(input.busSkills)];
+      }
       if(input.busAutoStart!==undefined) {
         requireValue(typeof input.busAutoStart==='boolean','总控发布后自动执行须为布尔值');
         settings.busAutoStart=input.busAutoStart;

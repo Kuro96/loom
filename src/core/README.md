@@ -65,7 +65,7 @@ Workflow 的运行进度由 use 中的 Work 派生。定义更新作用于后续
 | intent.resolve | `{intentId,workspaceId,workId?,useId?}`，以一个同项目的既有目标结清请求。已选项目须与目标一致；同目标重复结清保持原值。 |
 | workspace.setKnowledge | `{workspaceId,knowledge,expectedVersion?}`，更新项目知识。 |
 | workflow.setKnowledge | `{workflowId,knowledge,expectedVersion?}`，兼容的定义知识编辑入口；legacy 来源只读。 |
-| settings.update | `{roleModels?,context?,permissionPreset?,busAutoStart?,expectedVersion?}`，仅用户，按字段合并设置。 |
+| settings.update | `{roleModels?,context?,permissionPreset?,busAutoStart?,busSkills?,expectedVersion?}`，仅用户，按字段合并设置。`busSkills` 为总控启用的 DSH 技能名列表；传 `[]` 清空选择。 |
 
 工作台「继续处理」调用 `loom/continueIntent`，一次确认项目并把原请求交给当前总控。请求保存本次提交的原生会话与投递 ID；同次重试复用投递身份。原生接收后返回原会话入口，核对结果或缺失信息在该对话反馈。记录关联新提案或既有工作后退出待澄清列表。
 

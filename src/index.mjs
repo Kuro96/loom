@@ -120,7 +120,7 @@ async function initialize(ctx,config,bindingReady,directory,controlPath) {
     const {sessionId,requestId,acceptedAt}=confirmed.continuation;
     if(!acceptedAt) {
       const receipt=await engine.native.prompt(sessionId,requestId,
-        `已确认所属项目「${project.title}」。请继续处理：${confirmed.text}\n续办的是 ${intentId}（用 loom_query 的 intent 详情按 ID 确认项目和请求状态，不要选同名请求）。先核对该项目已有的资料和获准使用的来源；在本对话回复核对结果、已生成的工作提案，或确切还缺什么。`);
+        `已确认所属项目「${project.title}」。请继续处理：${confirmed.text}\n续办的是 ${intentId}，按此 ID 查询请求。先查本项目可复用的工作流和已有工作，再按原请求派发或给建议。项目执行者能查证的材料交给它查证；按本次派发回执回复。`);
       if(receipt.accepted!==true) throw contextError('LOOM_INTENT_DELIVERY_UNCONFIRMED','总控尚未确认收到请求，请重试');
     }
     return receiptFor(store.acceptIntentContinuation(intentId,requestId,sessionId),confirmed.continuation);
@@ -149,6 +149,7 @@ async function initialize(ctx,config,bindingReady,directory,controlPath) {
     }),
     command:payload=>engine.command(payload,{kind:'user'}),
     models:()=>engine.native.modelCatalog(),
+    busSkills:async(_payload,signal)=>({items:await context.listBusSkills(signal)}),
     permissions:()=>ctx.permissionPresets.catalog(),
     ensureBus:()=>context.ensureBus(),
     nativeSessions:({workspaceId},signal)=>engine.native.sessions(workspaceId,signal),

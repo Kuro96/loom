@@ -1,6 +1,6 @@
 import {createRequire} from 'node:module';
 import {guardAgent} from '../context/binding.mjs';
-import {loadWritingGuidance} from './writing-skills.mjs';
+import {loadWorkerGuidance} from './writing-skills.mjs';
 import {sameReportInvocation} from './events.mjs';
 import {isInvestigationSessionId} from '../core/investigation.mjs';
 const require=createRequire(import.meta.url);
@@ -67,7 +67,7 @@ export function createWorkerBinder(store) {
           return decision;
         },{prepend:true});
       }
-      const guidance=investigation?null:await loadWritingGuidance(scoped,'worker',closing.signal);
+      const guidance=investigation?null:await loadWorkerGuidance(agent,closing.signal);
       if(guidance) scoped.systemPrompt.context({name:'loom:writing',order:1,required:true,interpolate:false,
         text:()=>store.getActiveRunForSession(agent.id)===null?'':guidance});
       let terminalRunId=null;

@@ -237,16 +237,54 @@ function scrollOnSettingsToggle(details) {
   return () => details.removeEventListener('toggle', toggle);
 }
 
+const defaultBusSkills = ['cooperative-answering'];
+const skillsPerPage = 5;
+
+function BusSkillPicker({ api, selected, onChange, busy }) {
+  const [requested, setRequested] = useState(false), [query, setQuery] = useState(''), [page, setPage] = useState(0);
+  const read = useCallback(async () => {
+    const { items } = await api.rpc('busSkills');
+    if (!Array.isArray(items) || !items.every(item => item && typeof item.name === 'string' && typeof item.description === 'string')) throw new Error('技能目录格式无效。');
+    return items;
+  }, [api]);
+  const { value: items, loading, error, retry } = useDetailRead(requested ? read : null);
+  const missing = items ? selected.filter(name => !items.some(item => item.name === name)) : [];
+  const needle = query.trim().toLowerCase();
+  const matches = [...missing.map(name => ({ name, description: '已选技能，当前目录中不可用。' })), ...(items ?? [])]
+    .filter(({ name, description }) => `${name} ${description}`.toLowerCase().includes(needle));
+  const pages = Math.ceil(matches.length / skillsPerPage), index = Math.min(page, Math.max(0, pages - 1));
+  return <details className="loom-advanced loom-bus-skills" aria-label="总控技能" onToggle={event => { if (event.currentTarget.open) setRequested(true); }}>
+    <summary>总控技能 · {selected.length ? `已选 ${selected.length} 项` : '全部关闭'}{error && ' · 目录加载失败'}</summary>
+    {loading && <p className="loom-setting-hint" role="status">正在读取 DSH 技能目录…</p>}
+    <ErrorNotice error={error} message="DSH 技能目录加载失败。" onRetry={retry} />
+    {items && <>
+      {(query || items.length + missing.length > skillsPerPage) && <Field label="搜索技能"><input type="search" aria-label="搜索技能" value={query}
+        onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault(); }} onChange={event => { setQuery(event.target.value); setPage(0); }} /></Field>}
+      {matches.slice(index * skillsPerPage, (index + 1) * skillsPerPage).map(({ name, description }) => <label key={name} className="loom-setting-row">
+        <span className="loom-setting-label">{name}{description && <small className="loom-setting-hint" title={description}>{description}</small>}</span>
+        <input className="loom-setting-control" type="checkbox" aria-label={name} aria-description={description} value={name} checked={selected.includes(name)} disabled={busy}
+          onChange={event => onChange(event.target.checked ? [...selected, name] : selected.filter(item => item !== name))} />
+      </label>)}
+      {!matches.length && <p className="loom-setting-hint" role="status">{needle ? '没有匹配的技能。' : 'DSH 目录中暂无技能。'}</p>}
+      {pages > 1 && <div className="loom-pagination"><button type="button" disabled={!index} onClick={() => setPage(index - 1)}>上一页</button>
+        <small>{index + 1} / {pages}</small><button type="button" disabled={index + 1 === pages} onClick={() => setPage(index + 1)}>下一页</button></div>}
+      {selected.length > 0 && <button type="button" disabled={busy} onClick={() => onChange([])}>清空选择</button>}
+    </>}
+  </details>;
+}
+
 export function SettingsPanel({ settings, catalog, catalogError, reloadModels, execute, api, status, onTick, onClose }) {
   const formId = useId();
   const [current, setCurrent] = useState(settings), [models, setModels] = useState(settings.roleModels);
   const [preset, setPreset] = useState(settings.permissionPreset), [debug, setDebug] = useState(Boolean(settings.context.debug));
   const [busAutoStart, setBusAutoStart] = useState(settings.busAutoStart);
+  const [busSkills, setBusSkills] = useState(settings.busSkills ?? defaultBusSkills);
   const [permissions, setPermissions] = useState(null), [permissionError, setPermissionError] = useState(null), [reload, setReload] = useState(0);
   const [diagnostics, setDiagnostics] = useState(false);
   const [error, setError] = useState(null), [saved, setSaved] = useState(''), [busy, setBusy] = useState(false);
-  function readback(value) { setCurrent(value); setModels(value.roleModels); setPreset(value.permissionPreset); setDebug(Boolean(value.context.debug)); setBusAutoStart(value.busAutoStart); }
-  const dirty = JSON.stringify(models) !== JSON.stringify(current.roleModels) || preset !== current.permissionPreset || debug !== Boolean(current.context.debug) || busAutoStart !== current.busAutoStart;
+  function readback(value) { setCurrent(value); setModels(value.roleModels); setPreset(value.permissionPreset); setDebug(Boolean(value.context.debug)); setBusAutoStart(value.busAutoStart); setBusSkills(value.busSkills ?? defaultBusSkills); }
+  const skillsChanged = JSON.stringify(busSkills) !== JSON.stringify(current.busSkills ?? defaultBusSkills);
+  const dirty = JSON.stringify(models) !== JSON.stringify(current.roleModels) || preset !== current.permissionPreset || debug !== Boolean(current.context.debug) || busAutoStart !== current.busAutoStart || skillsChanged;
   useEffect(() => {
     if (!dirty && !busy && settings.version > current.version) readback(settings);
   }, [settings.version, dirty, busy, current.version]);
@@ -264,6 +302,7 @@ export function SettingsPanel({ settings, catalog, catalogError, reloadModels, e
     const payload = { roleModels: changedModels,
       ...(preset !== current.permissionPreset ? { permissionPreset: preset } : {}),
       ...(busAutoStart !== current.busAutoStart ? { busAutoStart } : {}),
+      ...(skillsChanged ? { busSkills } : {}),
       ...(debug !== Boolean(current.context.debug) ? { context: { debug } } : {}) };
     try { await saveSettings(execute, api, payload, current.version, readback); setSaved('设置已保存。'); }
     catch (reason) { setError(reason); }
@@ -290,7 +329,8 @@ export function SettingsPanel({ settings, catalog, catalogError, reloadModels, e
       {!permissions && !permissionError && <p className="loom-setting-hint" role="status">正在加载权限选项…</p>}
       {preset === 'danger-full-access' && <p className="loom-setting-hint">允许完整文件访问和命令执行。</p>}
       <label className="loom-setting-row"><span className="loom-setting-label">总控发布后自动执行</span><input className="loom-setting-control" aria-label="总控发布后自动执行" type="checkbox" checked={busAutoStart ?? true} disabled={busy} onChange={event => { setBusAutoStart(event.target.checked); setSaved(''); }} /></label>
-      <p className="loom-setting-hint">新工作按默认模型和项目权限排队，中间交接核对通过后继续。命令检查、人工关卡及最终验收保留各自的确认入口。</p>
+      <p className="loom-setting-hint">新工作按所选模型和执行权限排队。命令检查、人工关卡及最终验收仍按工作要求确认。</p>
+      <BusSkillPicker api={api} selected={busSkills} busy={busy} onChange={next => { setBusSkills(next); setSaved(''); }} />
     </section>
     <details className="loom-advanced" ref={scrollOnSettingsToggle} onToggle={event => setDiagnostics(event.currentTarget.open)}><summary>高级与诊断{debug ? ' · 调试记录已开启' : ''}</summary>
       <label className="loom-setting-row"><span className="loom-setting-label">调试记录</span><input className="loom-setting-control" aria-label="调试记录" type="checkbox" checked={debug} disabled={busy} onChange={event => { setDebug(event.target.checked); setSaved(''); }} /></label>

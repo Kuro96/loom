@@ -96,7 +96,7 @@ export class LoomEngine {
       const permissionPreset=settings.permissionPreset ?? 'workspace-write';
       if(automatic && this.context.getBus()?.sessionId===sessionId && model!==null && catalog.groups.some(group=>group.id===model.provider &&
         group.models.some(option=>option.id===model.model && (model.reasoningEffort===undefined || option.reasoning?.efforts.some(effort=>effort.id===model.reasoningEffort)))) &&
-        ['workspace-write','read-only'].includes(permissionPreset) && this.ctx.permissionPresets.catalog().defaultOptions.some(item=>item.value===permissionPreset)) {
+        this.ctx.permissionPresets.catalog().defaultOptions.some(item=>item.value===permissionPreset)) {
         busLaunch={sessionId,settingsVersion:settings.version,model,permissionPreset};
       }
     }

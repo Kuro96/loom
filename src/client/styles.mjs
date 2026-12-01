@@ -231,6 +231,8 @@ input.loom-setting-control[type=checkbox]{flex:none;width:16px;height:16px;align
 .loom-advanced>summary{color:var(--loom-muted);font-size:12px}
 .loom-advanced[open]>summary{margin-bottom:12px}
 .loom-advanced>.loom-setting-row+.loom-setting-row{border-top:1px solid var(--loom-border)}
+.loom-bus-skills .loom-setting-label{overflow-wrap:anywhere}
+.loom-bus-skills .loom-setting-label small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .loom-usage{min-width:0;overflow-wrap:anywhere;--loom-usage-input:var(--dsw-alias-state-business-tertiary);--loom-usage-hit:var(--dsw-alias-state-business-primary);--loom-usage-output:var(--dsw-alias-state-success-primary)}
 .loom-usage-heading,.loom-usage-legend{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
 .loom-usage-heading{justify-content:space-between}
