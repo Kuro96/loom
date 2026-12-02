@@ -99,6 +99,7 @@ use.confirmation 为 `{actor,at,proposalVersion}`。用户确认同时创建精�
 - `work.resume {workId}`：已暂停工作按模型同意进入 queued/awaiting_model。
 - `work.accept {workId,runId,expectedVersion}`：用户验收当前 review 结果，绑定具体 Run 与结果版本；必需输出须完整。
 - `work.retryAcceptance {workId,runId,expectedVersion,idempotencyKey?}`：用户对当前待验收结果重新获取预验收意见，返回更新后的 Work。Host 复用已在数据库保存的 Run、检查与产物；需正常完成、当前意见为服务故障且证据齐全。单 Host 同一个 Run 同时受理一项重试。提交时重查 Work 版本、Run 身份及结果版本。原意见保留在 Run.initialReview，并在审计事件中记录每次新旧意见。Work 保持待验收，验收与返工分别走原命令。
+- `work.completeResult {workId,expectedVersion,information?,idempotencyKey?}`：用户为缺少交付的工作补交已有结果。沿用原会话、原运行的输入和来源版本，补交轮只读已有文件并提交报告。适用于无命令检查、无需按本次运行标识生成证据的普通工作；补交期间固定检查定义，上游已变更的结果须经人工验收。
 
 检查为 `{kind:'file',path,contains?}` 或 `{kind:'command',command,args:[],expectedExit:0}`。checksConsent 保存 `{checksRevision,checks,checksHash,actor,at}`；modelConsent 保存 `{modelRevision,model,actor,at}`。Host 执行命令检查前核验用户来源、修订及完整定义。
 
@@ -117,9 +118,9 @@ use.confirmation 为 `{actor,at,proposalVersion}`。用户确认同时创建精�
 
 游标是最后消费事件序号，初始 -1，须为大于等于 -1 的安全整数。更新取最大值，旧游标 observation 保持较新快照。Host 按 source.rpcId===run.requestId 核事件归属。Run 的 accepted 表示入箱，Work 的 accepted 表示验收。
 
-`finishRun(runId,{reason,summary,eventCursor,checks=[],review=null,reportCallId?})` 保存终态。completed 对应 Work.review，其他原生原因原样保存并转 failed。同内容重放幂等，不同内容为 CONFLICT。
+`finishRun(runId,{reason,summary,eventCursor,checks=[],review=null,reportCallId?})` 保存终态。原生正常结束且交付齐全时进入 Work.review，原生异常原因原样保存并转 failed。同内容重放幂等，不同内容为 CONFLICT。
 
-指定 reportCallId 时采纳当前 result 候选的 summary/outputs。Run.outputs 与 Work.result.outputs 一致，Run.resultVersion 等于 Work.result.version。无报告路径支持无输出声明工作；必需输出缺席时 verificationPassed=false，人工验收为 MISSING_OUTPUT。
+指定 reportCallId 时采纳当前 result 候选的 summary/outputs。Run.outputs 与 Work.result.outputs 一致，Run.resultVersion 等于 Work.result.version。无报告路径支持无输出声明的历史工作；普通工作缺少必需输出或合格的原生报告时，记录 `result-incomplete`，在待处理中提供补交或取消入口。
 
 review 为 `{passed,summary,source,evidence}`。检查结果须含布尔 passed，推荐 `{check:原定义,passed,...实际证据}`；绝对解析路径可另存。自动验收同时要求正常完成、具体 Work 当前用户授权、完整输出、review 通过且有证据、全部检查匹配通过、命令检查同意匹配 Run 快照。验收记录保存授权快照；撤回授权影响尚未完成的执行。
 

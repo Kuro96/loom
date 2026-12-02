@@ -495,7 +495,7 @@ test('a newer projection cannot bind same-ID questions from history, another ste
       assert.notDeepEqual(...invocations);
     }
     releaseRead.resolve();
-    assert.equal((await host.settled(work.id)).work.status,'review');
+    assert.equal((await host.settled(work.id)).work.result.reason,'result-incomplete');
     const {items,total}=await host.runs(work.id);
     assert.equal(total,1);
     const [run]=items,origin=questionOrigin(log,run,exact);
@@ -672,10 +672,10 @@ test('a missing required output blocks the retry before a model call',{skip:!ins
   try {
     const item=await host.create(host.workspace.id,'缺少必需交付');
     const {work}=await host.settled(item.id);
-    assert.equal(work.result.review.source,'acceptance-error');
+    assert.equal(work.result.reason,'result-incomplete');
     const request={type:'work.retryAcceptance',workId:work.id,runId:work.result.runId,expectedVersion:work.version};
     await assert.rejects(host.rpc('command',request),{code:'MISSING_OUTPUT'});
-    assert.equal(reviews,1);
+    assert.equal(reviews,0);
     assert.equal((await host.runs(work.id)).total,1);
   }finally{await host.close();}
 });

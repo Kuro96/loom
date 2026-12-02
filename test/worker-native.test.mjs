@@ -115,15 +115,15 @@ test('a successful tool in an earlier step cannot validate a later rejected repo
   await f.engine.observe(f.store.getRun(run.id));
   const work=f.store.getWork(run.workId);
   assert.equal(work.wait,null);
-  assert.equal(work.status,'review');
+  assert.equal(work.result.reason,'result-incomplete');
   assert.match(work.result.review.summary,/原生工具失败/);
 });
 
-test('a new text-only completion with no handoff or bilingual document stays in review',{skip:!installed},async t=>{
+test('a new text-only completion without a report requires the result to be supplied',{skip:!installed},async t=>{
   const f=await engineHost(t),run=await f.createRun();
   await f.drive(run,['Three entries matched.']);await f.engine.observe(f.store.getRun(run.id));
   const work=f.store.getWork(run.workId);
-  assert.equal(work.status,'review');assert.equal(work.result.review.passed,false);
-  assert.match(work.result.review.summary,/双语报告/);assert.equal(work.result.summary,'Three entries matched.');
+  assert.equal(work.result.reason,'result-incomplete');assert.equal(work.result.review.passed,false);
+  assert.equal(work.result.review.source,'native-report');assert.equal(work.result.summary,'Three entries matched.');
   assert.deepEqual(work.documents,[]);assert.deepEqual(work.result.deliverables,[]);
 });

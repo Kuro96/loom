@@ -27,7 +27,7 @@ test('原生策略拒绝报告后正常结束保存回执诊断并等待人工�
   assert.equal(agent.session.snapshotEvents().findLast(event=>event.type==='turn/end').data.reason.kind,'completed');
   await f.engine.observe(f.store.getRun(run.id));
   const finished=f.store.getRun(run.id);
-  assert.equal(f.store.getWork(run.workId).status,'review');
+  assert.equal(f.store.getWork(run.workId).result.reason,'result-incomplete');
   assert.match(finished.diagnostic,/denied-result.*失败/);
   assert.equal(finished.review.source,'native-report');
   assert.equal(finished.review.passed,false);

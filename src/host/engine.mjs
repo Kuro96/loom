@@ -468,6 +468,9 @@ export class LoomEngine {
       this.store.finishRun(run.id,{reason:completion.reason,summary:completion.summary,eventCursor:completion.endSeq,checks:[],review:{passed:false,summary:`原生执行结束：${completion.reason}`,source:'native-turn',evidence:[]}});
       return;
     }
+    const finishCurrent=finish=>observation.questionReceipts?.some(receipt=>receipt.status!=='settled' && observation.questionCalls.some(call=>call.callSeq===receipt.callSeq))
+      ? this.finishWithQuestions(runId,finish,signal)
+      : this.store.finishRun(run.id,finish);
     const candidate=current.run.reports.findLast(({source})=>source.sessionId===run.sessionId && source.requestId===run.requestId && source.turn===completion.turn &&
       observation.reportReceipts.some(receipt=>sameReportInvocation(receipt,source) && receipt.isError===false && receipt.seq<completion.endSeq));
     if(current.work.investigation!==undefined) {
@@ -475,20 +478,24 @@ export class LoomEngine {
         ...(candidate===undefined?{}:{reportCallId:candidate.source.callId})});
       return;
     }
-    if(candidate===undefined && (current.run.reports.length || current.work.outputs.length)) {
+    if(candidate===undefined && (run.reportFormat==='bilingual-v1' || current.run.reports.length || current.work.outputs.length)) {
       const evidence=current.run.reports.map(({source})=>({source,receipt:observation.reportReceipts.find(receipt=>sameReportInvocation(receipt,source))??null}));
-      const message=evidence.length?'工作报告回执未确认：'+evidence.map(({source,receipt})=>`${source.callId}@${source.turn} ${receipt?.isError===true?'原生工具失败':'缺少所属轮次成功回执'}`).join('；'):'工作声明了输出，但缺少成功报告';
+      const message=evidence.length?'工作报告回执未确认：'+evidence.map(({source,receipt})=>`${source.callId}@${source.turn} ${receipt?.isError===true?'原生工具失败':'缺少所属轮次成功回执'}`).join('；'):'本轮未提交结果报告';
       this.saveObservation(this.store.getRun(runId),observation,message,state.pendingInput);
-      this.store.finishRun(run.id,{reason:completion.reason,summary:completion.summary,eventCursor:completion.endSeq,checks:[],review:{passed:false,summary:message,source:'native-report',evidence}});
-      return;
+      return finishCurrent({reason:completion.reason,summary:completion.summary,eventCursor:completion.endSeq,checks:[],review:{passed:false,summary:message,source:'native-report',evidence}});
     }
     if(candidate && ['wait','uncertain','help'].includes(candidate.report.kind)) {
-      this.store.settleReport(run.id,{callId:candidate.source.callId,eventCursor:completion.endSeq,coordinate:Boolean(this.context.dispatchExternalWait)});
+      this.store.settleReport(run.id,{callId:candidate.source.callId,eventCursor:completion.endSeq,coordinate:run.resultRecovery===undefined && Boolean(this.context.dispatchExternalWait)});
       return;
     }
     const summary=candidate?.report.kind==='result'?candidate.report.summary:completion.summary;
     const reportCallId=candidate?.report.kind==='result'?candidate.source.callId:undefined;
     const {work}=current;
+    const missing=work.outputs.filter(output=>output.required && !Object.hasOwn(candidate?.report.outputs??{},output.name));
+    if(missing.length) {
+      const review={passed:false,summary:`缺少交付：${missing.map(output=>output.description || output.name).join('；')}`,source:'native-report',evidence:[]};
+      return finishCurrent({reason:completion.reason,summary,eventCursor:completion.endSeq,reportCallId,review});
+    }
     const workspace=this.ctx.workspaceRegistry.get(work.workspaceId);
     if(workspace===undefined) throw new Error('验收时工作区已不存在');
     const checks=await runChecks(workspace.path,run.checks,{commandConsent:run.checksConsent!==null && run.checksConsent!==undefined,signal,subprocess:this.ctx.subprocess});
@@ -514,10 +521,7 @@ export class LoomEngine {
       review={passed:false,source:'native-report',summary:'本次执行缺少实施者的双语报告，请核对摘要或要求补充。',evidence:{preAcceptance:review}};
     }
     const finish={reason:completion.reason,summary,eventCursor:completion.endSeq,checks,review,...(reportCallId===undefined?{}:{reportCallId}),...(resultEvidence===undefined?{}:{resultEvidence})};
-    if(observation.questionReceipts?.some(receipt=>receipt.status!=='settled' && observation.questionCalls.some(call=>call.callSeq===receipt.callSeq))) {
-      return this.finishWithQuestions(runId,finish,signal);
-    }
-    this.store.finishRun(run.id,finish);
+    return finishCurrent(finish);
   }
 
   control() {

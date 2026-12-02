@@ -241,7 +241,7 @@ export function LoomPanel(props) {
     catch (reason) { if (showReceipt()) setActionError(reason); return false; }
     finally { if (current()) { action.current = null; setBusy(false); } }
   }
-  const onAction = command => run(() => execute(command));
+  const onAction = command => run(() => execute(command), command.type === 'work.completeResult' ? '补交请求已提交。' : undefined);
   function openReference(ref) {
     const manage = surface?.kind === 'manage' ? surface : null;
     const from={...origin(),title:manage ? '管理' : focusedWork?.title ?? focusedUse.definitionSnapshot.title, manage};
@@ -359,7 +359,7 @@ export function LoomPanel(props) {
   function openWorkDecision(row, decision) {
     if (decision === 'proposal') return reviewUse(row.proposal);
     const { work } = row;
-    selectWork(work, null, decision === 'result' ? '输出' : ['external_input', 'coordination_retry'].includes(decision) ? '报告' : '输入', decision !== 'execution');
+    selectWork(work, null, ['result', 'complete_result'].includes(decision) ? '输出' : ['external_input', 'coordination_retry'].includes(decision) ? '报告' : '输入', decision !== 'execution');
   }
   const guardedBusy = busy || loading || Boolean(connectionError);
   const railOpen = railPreference ?? Boolean(workspaces.length || list?.rows.length || snapshot?.uses.total || workflows.length);
@@ -400,7 +400,7 @@ export function LoomPanel(props) {
         {!snapshot || !status ? <Empty>{loading ? '正在读取工作台…' : '工作台暂时不可用，请重试连接。'}</Empty> : <>
           {tab === 'work' && (focusedWork || focusedUse ? <>
             <header className="loom-panel-header"><button type="button" aria-label={`返回${parentLabel}`} onClick={backFromDetail}>← {parentLabel}</button></header>
-            <div className="loom-detail-scroll" ref={detailScroll}>{focusedWork ? <WorkDetail key={focusedWork.id} work={focusedWork} works={detailWorks} workspaces={workspaces} workflows={workflows} source={workSource} onSave={work => saveWorks([work])} catalog={catalog} busy={guardedBusy} onAction={onAction} onConsent={work => openPage({ kind: 'consent', work: structuredClone(work) })} onAccept={work => setSurface({ kind: 'accept', work: structuredClone(work) })} onCancel={attentionWorkId === focusedWork.id ? undefined : work => setSurface({ kind: 'cancel', work: structuredClone(work) })} onOpenSession={openNativeSession} api={api}
+            <div className="loom-detail-scroll" ref={detailScroll}>{focusedWork ? <WorkDetail key={focusedWork.id} work={focusedWork} works={detailWorks} workspaces={workspaces} workflows={workflows} source={workSource} onSave={work => saveWorks([work])} catalog={catalog} busy={guardedBusy} onAction={onAction} onConsent={work => openPage({ kind: 'consent', work: structuredClone(work) })} onAccept={work => setSurface({ kind: 'accept', work: structuredClone(work) })} onCancel={work => setSurface({ kind: 'cancel', work: structuredClone(work) })} fromAttention={attentionWorkId === focusedWork.id} onOpenSession={openNativeSession} api={api}
               initialView={enteredWork ? entry.view : undefined} onViewChange={rememberView} onDelete={attentionWorkId === focusedWork.id ? undefined : work=>setSurface({kind:'deleteWork',work:structuredClone(work),key:crypto.randomUUID()})}
               onRelatedWork={openRelatedWork} initialEvidenceOpen={enteredWork && entry.evidenceOpen} rememberEvidence={open => { evidenceOpen.current = open; }}
               onOpenReport={(work,doc) => openPage({kind:'reader',title:doc.title,request:{workId:work.id,documentId:doc.id}})}

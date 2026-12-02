@@ -3,6 +3,7 @@ import { applyDefaultModel, blockingReasons, createCommandMemo, saveSettings } f
 import { Badge, ErrorNotice, Field, InlinePage, Json, ModelPicker } from './components.jsx';
 import { UsagePanel } from './usage-panel.jsx';
 import { GateEvidence, pendingInteraction, retryEvidenceIssue, WorkInputs, WorkOutputs, WorkReport } from './work-result.jsx';
+import { canCompleteResult, resultIncomplete } from '../core/result-recovery.mjs';
 
 import { batchActionLabel, reviewLabel } from './reader-fields.mjs';
 
@@ -144,17 +145,33 @@ function FeedbackForm({ work, api, busy, onAction, onClose, mode }) {
   </Container>;
 }
 
+function CompleteResultForm({ work, busy, onAction, onClose, commandFor }) {
+  const [information, setInformation] = useState('');
+  return <form aria-label="补交结果" onSubmit={async event => {
+    event.preventDefault();
+    if (!busy && await onAction(commandFor({ type: 'work.completeResult', workId: work.id, expectedVersion: work.version, information: information.trim() })) !== false) onClose();
+  }}>
+    <p>在原对话读取已有成果并提交报告。需要重新执行时，选择「发起返工」。</p>
+    <Field label="结果位置或说明（可选）"><textarea autoFocus aria-label="结果位置或说明" value={information} rows={3} onChange={event => setInformation(event.target.value)} disabled={busy} /></Field>
+    <div className="loom-actions"><button type="submit" className="loom-primary" disabled={busy}>提交补交请求</button>
+      <button type="button" disabled={busy} onClick={onClose}>返回</button></div>
+  </form>;
+}
+
 function ModelChoice({ work, catalog, busy, onAction }) {
   const [model, setModel] = useState(work.model);
   return <section><ModelPicker catalog={catalog} value={model} onChange={setModel} disabled={busy} /><button type="button" disabled={busy || !model || JSON.stringify(model) === JSON.stringify(work.model)} onClick={() => onAction({ type: 'work.setModel', workId: work.id, expectedVersion: work.version, model })}>保存模型提案</button></section>;
 }
 
-export function WorkDetail({ work, works, workspaces = [], workflows = [], source = null, onSave, catalog, busy, onAction, onConsent, onAccept, onCancel, onDelete, onOpenSession, onOpenFile, onOpenReport, initialView, onViewChange, onRelatedWork, initialEvidenceOpen, rememberEvidence, api }) {
+export function WorkDetail({ work, works, workspaces = [], workflows = [], source = null, onSave, catalog, busy, onAction, onConsent, onAccept, onCancel, fromAttention, onDelete, onOpenSession, onOpenFile, onOpenReport, initialView, onViewChange, onRelatedWork, initialEvidenceOpen, rememberEvidence, api }) {
   const { status } = work;
+  const incomplete = resultIncomplete(work), canComplete = canCompleteResult(work);
+  const completingResult = Boolean(work.resultRecovery) && ['dispatching', 'running'].includes(status);
+  const displayStatus = incomplete ? 'needs_result' : completingResult ? 'completing_result' : status;
   const [selectedView, setView] = useState(initialView ?? null), [form, setForm] = useState(null);
   const [commandFor] = useState(createCommandMemo);
   const current = useCurrentRun(api, work);
-  const view = selectedView ?? (status === 'accepted' && work.result?.deliverables?.length ? '输出' : work.result || work.wait || work.investigation || current.value?.nativeFault?.scope === 'run' || status === 'cancelled' ? '报告' : '输入');
+  const view = selectedView ?? (incomplete || status === 'accepted' && work.result?.deliverables?.length ? '输出' : work.result || work.wait || work.investigation || current.value?.nativeFault?.scope === 'run' || status === 'cancelled' ? '报告' : '输入');
   const [evidenceOpen, setEvidenceOpen] = useState(Boolean(initialEvidenceOpen));
   function trackEvidence(open) { setEvidenceOpen(open); rememberEvidence?.(open); }
   useLayoutEffect(() => { onViewChange?.(view); }, [onViewChange, view]);
@@ -162,14 +179,13 @@ export function WorkDetail({ work, works, workspaces = [], workflows = [], sourc
   const pendingConsent = beforeRun && (work.modelConsent?.modelRevision !== work.modelRevision || work.checks.some(check => check.kind === 'command') && work.checksConsent?.checksRevision !== work.checksRevision);
   const canSteer = ['dispatching', 'running'].includes(status) && !work.investigation;
   const needsExternalInput = Boolean(work.wait?.missingInformation);
-  const canRework = !needsExternalInput && (['review', 'failed'].includes(status) || work.inputChanges.length > 0 && ['accepted', 'paused', 'cancelled'].includes(status));
-  const missingOutput = status === 'review' && work.outputs.some(item => item.required && !Object.hasOwn(work.result.outputs ?? {}, item.name));
+  const canRework = incomplete || !needsExternalInput && (['review', 'failed'].includes(status) || work.inputChanges.length > 0 && ['accepted', 'paused', 'cancelled'].includes(status));
   const missingEvidence = status === 'review' && work.result.evidence?.some(item => item.status !== 'found');
   const unverifiedEvidence = status === 'review' && work.result.evidence?.length > 0 && work.result.review?.passed !== true;
   const openForm = kind => setForm({ kind, version: work.version });
   const activeForm = form?.version === work.version ? form.kind : null;
   const needsInformation = status === 'paused' && !pendingConsent && needsExternalInput;
-  const feedbackOpen = activeForm === 'steer' && canSteer || activeForm === 'rework' && canRework || activeForm === 'external' && needsInformation;
+  const feedbackOpen = activeForm === 'steer' && canSteer || activeForm === 'rework' && canRework || activeForm === 'external' && needsInformation || activeForm === 'complete' && canComplete;
   const command = type => onAction({ type, workId: work.id, expectedVersion: work.version });
   const coordinating = Boolean(work.wait?.nextCheckAt) || work.wait?.investigation?.status === 'pending';
   const resumeCoordination = status === 'paused' && !pendingConsent && !needsInformation && coordinating;
@@ -186,14 +202,15 @@ export function WorkDetail({ work, works, workspaces = [], workflows = [], sourc
   const context = [project?.title, workflow?.title, source && new Date(source.createdAt).toLocaleString()].filter(Boolean).join(' · ');
   const interaction = canSteer && pendingInteraction(current.value);
   const gatePending = status === 'queued' && work.gate?.required && !work.gate.released;
-  const retryPending = status === 'review' && work.result.review?.source === 'acceptance-error';
-  const retryIssue = retryPending && !missingOutput && current.value ? retryEvidenceIssue(current.value) : null;
-  const retry = retryPending && !missingOutput && current.value && !retryIssue && <button type="button" disabled={busy} onClick={() => onAction(commandFor({ type: 'work.retryAcceptance', workId: work.id, runId: work.result.runId, expectedVersion: work.version }))}>重新预验收</button>;
-  return <DetailShell title={work.title} status={status} context={context} view={view} onView={setView} actions={<>
+  const retryPending = status === 'review' && !incomplete && work.result.review?.source === 'acceptance-error';
+  const retryIssue = retryPending && current.value ? retryEvidenceIssue(current.value) : null;
+  const retry = retryPending && current.value && !retryIssue && <button type="button" disabled={busy} onClick={() => onAction(commandFor({ type: 'work.retryAcceptance', workId: work.id, runId: work.result.runId, expectedVersion: work.version }))}>重新预验收</button>;
+  return <DetailShell title={work.title} status={displayStatus} context={context} view={view} onView={setView} actions={<>
     {pendingConsent && work.model && <button className="loom-primary" type="button" disabled={busy} onClick={() => onConsent(work)}>{reviewLabel()}</button>}
     {pendingConsent && work.model && activeForm !== 'model' && <button type="button" disabled={busy} onClick={() => openForm('model')}>调整执行模型</button>}
     {view === '输入' && retry}
-    {status === 'review' && !missingOutput && !unverifiedEvidence && <button className="loom-primary" type="button" disabled={busy} onClick={() => onAccept(work)}>验收结果</button>}
+    {status === 'review' && !incomplete && !unverifiedEvidence && <button className="loom-primary" type="button" disabled={busy} onClick={() => onAccept(work)}>验收结果</button>}
+    {canComplete && !feedbackOpen && <button className="loom-primary" type="button" disabled={busy} onClick={() => openForm('complete')}>补交结果</button>}
     {canRework && !feedbackOpen && <button type="button" disabled={busy} onClick={() => openForm('rework')}>发起返工</button>}
     {canSteer && !feedbackOpen && <button type="button" disabled={busy} onClick={() => openForm('steer')}>补充执行要求</button>}
     {work.sessionId && !work.investigation && <button type="button" className={interaction ? 'loom-primary' : undefined} onClick={() => onOpenSession(work.sessionId, view)}>查看对话</button>}
@@ -201,25 +218,28 @@ export function WorkDetail({ work, works, workspaces = [], workflows = [], sourc
     {view !== '报告' && pauseControls && <button type="button" onClick={() => setView('报告')}>查看协调进度</button>}
     {view !== '报告' && needsInformation && <button type="button" className="loom-primary" onClick={() => setView('报告')}>查看待补信息</button>}
     {status === 'paused' && !pendingConsent && !needsInformation && !resumeCoordination && <button type="button" disabled={busy} onClick={() => command('work.resume')}>继续工作</button>}
-    {onCancel && !['accepted', 'cancelled', 'cancel_requested'].includes(status) && <button type="button" disabled={busy} onClick={() => onCancel(work)}>取消工作</button>}
+    {onCancel && !['accepted', 'cancelled', 'cancel_requested'].includes(status) &&
+      (!fromAttention || incomplete || work.resultRecovery || ['paused', 'waiting', 'running', 'dispatching'].includes(status)) &&
+      <button type="button" disabled={busy} onClick={() => onCancel(work)}>取消工作</button>}
     {status === 'accepted' && onSave && <button type="button" disabled={busy} onClick={() => onSave(work)}>保存为工作流</button>}
     {onDelete && !liveStates.includes(status) && <button type="button" className="loom-danger-text" disabled={busy} onClick={() => onDelete(work)}>删除工作</button>}
   </>}>
     {pendingConsent && (!work.model || activeForm === 'model') && <ModelChoice key={work.modelRevision} work={work} catalog={catalog} busy={busy} onAction={onAction} />}
-    {feedbackOpen && activeForm !== 'external' && <FeedbackForm key={activeForm} work={work} api={api} busy={busy} onAction={onAction} onClose={() => setForm(null)} mode={activeForm} />}
+    {feedbackOpen && activeForm === 'complete' && <CompleteResultForm work={work} busy={busy} onAction={onAction} onClose={() => setForm(null)} commandFor={commandFor} />}
+    {feedbackOpen && ['steer', 'rework'].includes(activeForm) && <FeedbackForm key={activeForm} work={work} api={api} busy={busy} onAction={onAction} onClose={() => setForm(null)} mode={activeForm} />}
     {gatePending && <GateEvidence work={work} works={works} busy={busy} onRelease={() => command('work.releaseGate')} onOpenFile={onOpenFile} onOpenReport={onOpenReport} />}
     {!gatePending && blockers.length > 0 && <ul className="loom-blockers">{blockers.map((reason, index) => <li key={index}>{reason}</li>)}</ul>}
-    {(missingOutput || missingEvidence) && <p className="loom-warning">{missingOutput ? '请通过返工补齐必需结果。' : '请通过返工补齐可核对的本次结果证据。'}</p>}
+    {missingEvidence && !incomplete && <p className="loom-warning">请通过返工补齐可核对的本次结果证据。</p>}
     {unverifiedEvidence && !missingEvidence && !retryPending && <p className="loom-warning">{work.result.review?.summary || '结果证据等待复核。'}</p>}
     {retryIssue && <p className="loom-warning">{retryIssue}</p>}
-    {retryPending && !missingOutput && current.loading && <p className="loom-hint">正在读取本次预验收证据…</p>}
+    {retryPending && current.loading && <p className="loom-hint">正在读取本次预验收证据…</p>}
     {['pause_requested', 'cancel_requested'].includes(status) && <StopStatus work={work} api={api} />}
     {interaction && <p className="loom-warning" role="status">{interaction}</p>}
     {work.inputChanges.length > 0 && <p className="loom-warning">上游结果已变更 · {work.inputChanges.map(change => `${works.find(item => item.id === change.workId)?.title ?? '来源工作'}（原结果版本 ${change.resultVersion}）`).join('、')}</p>}
     <ErrorNotice error={current.error} onRetry={current.retry} />
     {view === '输入' ? <><WorkInputs {...work} works={works} current={current} stage={stage} definition={workflow} /><DispatchSources evidence={work.dispatchEvidence} /></>
-      : view === '输出' ? <WorkOutputs status={status} result={work.result} retry={retry} onOpen={onOpenFile && (file => onOpenFile(work, file))} />
-      : <WorkReport {...work} {...{ api, retry, pauseControls, projectPaused, questionControls, onRelatedWork, evidenceOpen }} run={current.value} onEvidenceChange={trackEvidence} onOpen={onOpenReport && (doc => onOpenReport(work, doc))} />}
+      : view === '输出' ? <WorkOutputs status={displayStatus} result={work.result} retry={retry} onOpen={onOpenFile && (file => onOpenFile(work, file))} />
+      : <WorkReport {...work} status={displayStatus} {...{ api, retry, pauseControls, projectPaused, questionControls, onRelatedWork, evidenceOpen }} run={current.value} onEvidenceChange={trackEvidence} onOpen={onOpenReport && (doc => onOpenReport(work, doc))} />}
   </DetailShell>;
 }
 

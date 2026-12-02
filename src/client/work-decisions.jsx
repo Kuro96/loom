@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Badge, ErrorNotice, Field, InlinePage, WorkspacePicker } from './components.jsx';
 import { projectName } from './project-navigation.jsx';
 import { SummaryText, workWaitReason } from './work-result.jsx';
+import { resultIncomplete } from '../core/result-recovery.mjs';
 
 const actions = {
   proposal: ['本批工作等待确认执行', '核对执行'],
@@ -11,6 +12,7 @@ const actions = {
   native_question: ['执行对话等待补充输入', '查看待补输入'],
   native_other: ['执行对话中有待处理请求', '查看待处理请求'],
   result: ['执行已完成，结果待验收', '查看结果'],
+  complete_result: ['等待补齐验收所需的交付', '处理缺少的结果'],
   external_input: ['外部核对需要补充信息', '查看待补信息'],
   coordination_retry: ['后台查证需要重试', '查看卡点'],
 };
@@ -20,9 +22,8 @@ export function WorkRow({ row, workspaceId, workflowFilter, workflows, workspace
   const project = !workspaceId && projectName(workspaces, row.workspaceId);
   const decision = row.category === 'interaction' && (row.proposal ? 'proposal' : row.decision);
   const action = actions[decision];
-  const missingOutput = decision === 'result' && row.work.outputs.some(output => output.required && !Object.hasOwn(row.work.result.outputs, output.name));
   const missingEvidence = decision === 'result' && row.work.result.evidence?.some(item => item.status !== 'found');
-  const reason = decision === 'proposal' ? `${row.proposal.definitionSnapshot.stages.length} 项工作待确认` : missingOutput ? '执行已完成，缺少验收所需的结果' : missingEvidence ? '待补充结果证据' : decision === 'execution' && !row.work.model ? '等待选择执行模型'
+  const reason = decision === 'proposal' ? `${row.proposal.definitionSnapshot.stages.length} 项工作待确认` : missingEvidence ? '待补充结果证据' : decision === 'execution' && !row.work.model ? '等待选择执行模型'
     : decision === 'execution' && row.work.modelConsent?.modelRevision === row.work.modelRevision ? '命令检查等待授权'
     : decision === 'external_input' ? row.work.wait.missingInformation : action?.[0];
   const progress = row.status === 'waiting' && row.work.wait && workWaitReason(row.work.wait);
@@ -30,7 +31,7 @@ export function WorkRow({ row, workspaceId, workflowFilter, workflows, workspace
   return <button type="button" className="loom-work-row" data-use-id={row.proposal?.id} data-stage-id={row.stageId} data-work-id={row.work?.id}
     aria-label={action ? `${row.title}：${action[1]} · ${context}` : undefined} disabled={Boolean(action && busy)} onClick={action ? () => onDecision(decision) : onDetail}><div>
     <strong>{row.title}</strong><small title={context}>{context}</small>
-  </div>{action ? <span className="loom-attention-action">{action[1]}</span> : <Badge status={row.status} />}</button>;
+  </div>{action ? <span className="loom-attention-action">{action[1]}</span> : <Badge status={row.work && resultIncomplete(row.work) ? 'needs_result' : row.status} />}</button>;
 }
 
 export function PendingRequests({ rows, workspaces, onOpen }) {

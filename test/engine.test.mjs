@@ -193,6 +193,6 @@ test('completion waits until an active native job clears',async t=>{
   assert.equal(evaluations,0);
   assert.equal(f.store.readyWork().length,0);
   busy=false;await f.engine.observe(f.store.getRun(run.id));
-  assert.equal(f.store.getRun(run.id).status,'completed');
-  assert.equal(evaluations,1);
+  assert.equal(f.store.getRun(run.id).reason,'result-incomplete');
+  assert.equal(evaluations,0);
 });

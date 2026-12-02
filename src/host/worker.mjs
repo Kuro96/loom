@@ -72,8 +72,9 @@ export function createWorkerBinder(store) {
         text:()=>store.getActiveRunForSession(agent.id)===null?'':guidance});
       let terminalRunId=null;
       const pending=new Map();
-      scoped.tools.guard(()=>{
+      scoped.tools.guard(exec=>{
         const run=store.getActiveRunForSession(agent.id);
+        if(run?.resultRecovery && !['read','loom_report'].includes(exec.name)) return '补交结果仅可读取已有文件和提交报告';
         if(run!==null && terminalRunId!==run.id && run.reports.length>0 && successfulReport(run,agent.session.snapshotEvents())!==null) terminalRunId=run.id;
         if(run!==null && run.id===terminalRunId) return '本次执行已提交报告，等待工作调度器处理';
       });

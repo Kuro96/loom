@@ -208,7 +208,7 @@ test('a verified internal handoff releases its successor while its final result 
   ]}},agent,{busLaunch:launch});
   const first=result(s,prepare,{});
   assert.equal(first.verificationPassed,false);
-  assert.equal(s.getWork(prepare.id).status,'review');
+  assert.equal(s.getWork(prepare.id).result.reason,'result-incomplete');
   assert.throws(()=>s.reserveRun(deliver.id),{code:'NOT_READY'});
   s.command({type:'work.rework',workId:prepare.id,feedback:'补齐交接材料'},user);
   result(s,prepare,{artifact:'batch-A'});
@@ -290,7 +290,7 @@ test('required outputs block acceptance; missing optional result paths block onl
   const {store:s}=fixture(t);
   const upstream=approve(s,create(s,{outputs:[{name:'required',required:true},{name:'optional'}]}),true);
   let run=result(s,upstream,{});let current=s.getWork(upstream.id);
-  assert.equal(run.verificationPassed,false);assert.equal(current.status,'review');
+  assert.equal(run.verificationPassed,false);assert.equal(current.result.reason,'result-incomplete');
   assert.throws(()=>s.command({type:'work.accept',workId:upstream.id,runId:run.id,expectedVersion:current.version},user),{code:'MISSING_OUTPUT'});
   s.command({type:'work.rework',workId:upstream.id,feedback:'Supply required value'},user);
   run=result(s,upstream,{required:null});assert.equal(s.getWork(upstream.id).status,'accepted');

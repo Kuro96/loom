@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
 import { activeRunSQL, investigationConsentSQL, migrate, runLaneSQL } from './migration.mjs';
 import { investigationSessionId } from './investigation.mjs';
+import { canCompleteResult, resultIncomplete } from './result-recovery.mjs';
 import { isUserCleanupCommand, definitionSchema, parameterValues, readPath, checksSchema, declarations, inputsSchema, bounded, reportSchema, documentSchema, zonedTime, sameResultEvidence } from './schema.mjs';
 
 const tables = {work:'works',workflow:'workflows',run:'runs',event:'events',intent:'intents',workspace:'workspaces',control:'controls',use:'uses'};
@@ -22,8 +23,8 @@ const readySQL = `w.status='queued'
       json_extract(w.body,'$.checksConsent.checksRevision') IS NOT json_extract(w.body,'$.checksRevision'))))
   AND COALESCE(json_extract(w.body,'$.gate.required'),0)<=COALESCE(json_extract(w.body,'$.gate.released'),0)
   AND EXISTS(SELECT 1 FROM workspaces s WHERE s.id=w.workspaceId AND json_extract(s.body,'$.active')=1)
-  AND NOT EXISTS(SELECT 1 FROM json_each(w.body,'$.dependsOn') d
-    LEFT JOIN works prerequisite ON prerequisite.id=d.value WHERE prerequisite.status IS NULL OR prerequisite.status!='accepted')`;
+  AND (json_type(w.body,'$.resultRecovery')='object' OR NOT EXISTS(SELECT 1 FROM json_each(w.body,'$.dependsOn') d
+    LEFT JOIN works prerequisite ON prerequisite.id=d.value WHERE prerequisite.status IS NULL OR prerequisite.status!='accepted'))`;
 const legacyNativeDiagnosticSQL=`CASE WHEN json_type(r.body,'$.pendingInput') IS NULL THEN r.body->>'diagnostic' END`;
 const nativeQuestionSQL=`EXISTS(SELECT 1 FROM json_each(r.body,'$.observation.questionReceipts') receipt
   JOIN json_each(r.body,'$.observation.questionCalls') call
@@ -53,6 +54,11 @@ const workDecisionSQL=`CASE
     AND NOT EXISTS(SELECT 1 FROM json_each(works.body,'$.dependsOn') d
       LEFT JOIN works dependency ON dependency.id=d.value WHERE dependency.status IS NOT 'accepted') THEN 'gate'
   WHEN status IN ('dispatching','running') THEN ${nativeDecisionSQL}
+  WHEN status='failed' AND body->>'$.result.reason'='result-incomplete' OR status='review' AND (
+    body->>'$.result.review.source'='native-report' OR EXISTS (
+      SELECT 1 FROM json_each(body,'$.outputs') o WHERE o.value->>'required'=1 AND NOT EXISTS (
+        SELECT 1 FROM json_each(body,'$.result.outputs') delivered WHERE delivered.key=o.value->>'name')))
+    THEN 'complete_result'
   WHEN status='review' THEN 'result'
   WHEN status='paused' AND json_type(body,'$.wait.missingInformation')='text' THEN 'external_input'
   WHEN status='paused' AND json_type(body,'$.wait.coordination.failure')='text' THEN 'coordination_retry'
@@ -139,6 +145,11 @@ export class LoomStore {
   }
   close() { this.#db.close(); }
   #resolvedInputs(work) {
+    if(work.resultRecovery!==undefined) {
+      const run=this.#required('run',work.resultRecovery.runId);
+      requireValue(run.workId===work.id && run.sessionId===work.sessionId,'补交结果来源与原工作不符','CONFLICT');
+      return {inputs:run.inputs,consumedResults:run.consumedResults};
+    }
     if(work.investigation!==undefined) {
       const value=work.inputs.manifest.value;
       return {inputs:{manifest:value},consumedResults:[{inputName:'manifest',...work.investigation.source,path:[],value}]};
@@ -195,7 +206,8 @@ export class LoomStore {
       JOIN works p ON p.id=dependency.value AND p.workspaceId=w.workspaceId
       LEFT JOIN runs r ON r.id=(SELECT latest.id FROM runs latest WHERE latest.workId=p.id
         AND latest.workspaceId=p.workspaceId AND latest.status='failed' ORDER BY latest.seq DESC LIMIT 1)
-      WHERE (? IS NULL OR w.workspaceId=?) AND w.status='queued' AND p.status='failed' AND json_extract(project.body,'$.active')=1
+      WHERE (? IS NULL OR w.workspaceId=?) AND w.status='queued' AND json_type(w.body,'$.resultRecovery') IS NULL
+        AND p.status='failed' AND json_extract(project.body,'$.active')=1
       AND (?=0 OR NOT EXISTS(SELECT 1 FROM events e WHERE e.workId=p.id AND e.workspaceId=p.workspaceId
         AND json_extract(e.body,'$.type')=? AND json_extract(e.body,'$.detail.workVersion')=json_extract(p.body,'$.version')))
       GROUP BY p.id ORDER BY p.seq LIMIT ?`).all(workspaceId,workspaceId,unobservedOnly,dependencyObserved,limit).map(row=>({...row}));
@@ -213,6 +225,7 @@ export class LoomStore {
       const resolved=this.#resolvedInputs(work);requireValue(resolved!==null,'工作输入尚未就绪','NOT_READY');
       work.sessionId??=`session-${randomUUID()}`;
       work.status='dispatching'; this.#saveWork(work);
+      const recovery=work.resultRecovery;
       const run={id:randomUUID(),workId,workspaceId:work.workspaceId,workflowId:work.workflowId,lane,
         sessionId:work.sessionId,requestId:randomUUID(),model:work.model,modelRevision:work.modelRevision,
         modelConsent:work.modelConsent,workVersion:work.version,permissionPreset:work.permissionPreset,
@@ -224,6 +237,12 @@ export class LoomStore {
           '\n执行说明：快照仅适用于本次运行。对快照中已满足的依赖及已释放的人工关卡，无需再次询问是否允许执行本次任务；按上述任务范围继续。新的需求歧义、范围变更或新增授权事项仍须向用户澄清或确认。',
         ...resolved,useId:work.useId,operationId:work.id,wait:work.wait,reportFormat:'bilingual-v1',reports:[],outputs:{},resultVersion:null,
         status:'dispatching',cursor:-1,createdAt:now()};
+      if(recovery!==undefined) {
+        run.resultRecovery=recovery;
+        run.permissionPreset='read-only';
+        run.prompt=`仅补交「${work.title}」的已有结果。根据本会话和项目内的实际凭据提交 loom_report；只读取已有文件，业务执行保持原状。凭据不足时说明具体缺项，不猜测结果。`+
+          `\n原工作：${work.description}\n补充的结果位置或说明：${recovery.information || '从本会话定位已有凭据'}`;
+      }
       if(work.dispatchEvidence) {
         run.dispatchEvidence=work.dispatchEvidence;
         run.prompt+=`\n本次派发依据（供对照，权限由上文范围决定）：${JSON.stringify(run.dispatchEvidence)}`;
@@ -323,17 +342,22 @@ export class LoomStore {
         if(candidate.report.document) this.#appendDocument(work,run.id,'worker','执行报告',candidate.report.document);
       }
       if(resultEvidence!==undefined) run.resultEvidence=resultEvidence;
+      if(reason==='completed' && work.investigation===undefined &&
+        (review?.source==='native-report' || !this.#outputsComplete(work,outputs))) reason='result-incomplete';
       run.outputs=outputs;run.resultVersion=work.version+1;
       run.status=reason==='completed'?'completed':'failed';
       run.reason=reason; run.summary=summary; run.cursor=Math.max(run.cursor,eventCursor);
       run.checkResults=checks; run.review=review; run.finishedAt=now(); run.finishHash=hash;
       work.status=reason==='completed'?'review':'failed';
+      work.wait=null;
+      delete work.resultRecovery;
       work.result={runId,reason,summary,checks,review,outputs,deliverables,version:run.resultVersion,acceptance:null,
         ...(resultEvidence===undefined?{}:{evidence:resultEvidence})};
       run.verificationPassed=reason==='completed' && hasReviewEvidence(review) && checksPassed(run,checks) && this.#outputsComplete(work,outputs) && this.#resultEvidenceComplete(work,run);
       const authorization=work.authorization;
       const automaticHandoff=authorization?.actor.kind==='host' && authorization.actor.source==='bus-auto-start' && deliverables.length===0;
-      if(authorization?.autoAccept && (authorization.actor.kind==='user' || automaticHandoff || verification!==null) && run.verificationPassed) {
+      const supersededInput=run.resultRecovery!==undefined && work.inputChanges.length>0;
+      if(authorization?.autoAccept && (authorization.actor.kind==='user' || automaticHandoff || verification!==null) && run.verificationPassed && !supersededInput) {
         work.status='accepted';
         work.result.acceptance={mode:'work',actor:work.authorization.actor,authorization:work.authorization,
           at:now(),runId,workVersion:work.version,resultVersion:work.result.version};
@@ -353,6 +377,7 @@ export class LoomStore {
   #acceptanceRetryTarget(input,resultVersion) {
     const work=this.#required('work',input.workId);
     this.#version(work,input,true);
+    requireValue(!resultIncomplete(work),'须先补齐必需结果','MISSING_OUTPUT');
     const result=work.result;
     requireValue(work.status==='review' && result?.reason==='completed' && result.acceptance===null,'工作须有当前待验收结果','INVALID_STATE');
     requireValue(result.runId===input.runId && (resultVersion===undefined || result.version===resultVersion),'须重新预验收当前执行结果','CONFLICT');
@@ -411,6 +436,7 @@ export class LoomStore {
       if(previous) {requireValue(fingerprint({report,source})===fingerprint({report:previous.report,source:previous.source}),'工具调用已有不同报告','CONFLICT');return previous;}
       requireValue(['dispatching','accepted','running'].includes(run.status),'当前运行不接受报告','INVALID_STATE');
       requireValue(run.reports.length<20,'运行报告候选最多20项','INVALID_INPUT');
+      if(run.resultRecovery!==undefined) requireValue(['result','help'].includes(report.kind),'补交结果可提交已有成果或说明所缺凭据');
       const work=this.#required('work',run.workId);
       if(work.investigation!==undefined) {
         requireValue(this.canDispatchInvestigation(work,run),'协查或来源版本已变化','CONFLICT');
@@ -666,9 +692,10 @@ export class LoomStore {
   #reworkPreview(workId) {
     const work=this.#required('work',workId),seen=new Set([workId]),affected=[];
     const candidates=this.#db.prepare('SELECT body FROM works WHERE workspaceId=? ORDER BY seq').all(work.workspaceId).map(row=>JSON.parse(row.body));
-    const consumers=candidates.filter(w=>w.wait!==null || !['queued','awaiting_model'].includes(w.status)).map(w=>{
-      const row=w.result?null:this.#db.prepare('SELECT body FROM runs WHERE workId=? ORDER BY seq DESC LIMIT 1').get(w.id);
-      const run=w.result?this.#required('run',w.result.runId):(row?JSON.parse(row.body):null);
+    const consumers=candidates.filter(w=>w.resultRecovery!==undefined || w.wait!==null || !['queued','awaiting_model'].includes(w.status)).map(w=>{
+      const pinned=w.resultRecovery?.runId ?? w.result?.runId;
+      const row=pinned===undefined?this.#db.prepare('SELECT body FROM runs WHERE workId=? ORDER BY seq DESC LIMIT 1').get(w.id):null;
+      const run=pinned===undefined?(row?JSON.parse(row.body):null):this.#required('run',pinned);
       return {workId:w.id,version:w.version,status:w.status,consumedResults:run?.consumedResults??[]};
     });
     let added=true;
@@ -913,7 +940,7 @@ export class LoomStore {
     requireValue(actor && ['user','agent'].includes(actor.kind),'调用身份须为user或agent','FORBIDDEN');
     requireValue(input && typeof input==='object','命令格式错误');
     if(isUserCleanupCommand(input.type)) requireValue(actor.kind==='user','取消提案或删除记录须由用户提交','FORBIDDEN');
-    if(input.type==='work.retryAcceptance') requireValue(actor.kind==='user','重新预验收须由用户提交','FORBIDDEN');
+    if(input.type==='work.retryAcceptance' || input.type==='work.completeResult') requireValue(actor.kind==='user','结果处理须由用户提交','FORBIDDEN');
     if(input.type==='workspace.setCoordinationPaused') requireValue(actor.kind==='user','项目协调须由用户暂停或恢复','FORBIDDEN');
     if(['work.addReport','work.resolveWait'].includes(input.type)) requireValue(actor.kind==='agent' && typeof coordinatorSessionId==='string' &&
       actor.sessionId===coordinatorSessionId,'此操作仅供当前总控会话使用','FORBIDDEN');
@@ -1387,6 +1414,7 @@ export class LoomStore {
       this.#version(work,input,input.type==='work.approveChecks');
       requireValue(['awaiting_model','queued','paused','failed','review'].includes(work.status),'当前任务状态不支持修改检查','INVALID_STATE');
       if(input.type==='work.setChecks') {
+        requireValue(work.resultRecovery===undefined,'补交结果期间沿用原检查','INVALID_STATE');
         work.checks=checksSchema(input.checks); work.checksRevision++; work.checksConsent=null;work.authorization=null;
         work.result=null;
         if(work.status==='review') work.status=work.modelConsent?'queued':'awaiting_model';
@@ -1397,10 +1425,20 @@ export class LoomStore {
       }
       return this.#saveWork(work);
     }
+    if(input.type==='work.completeResult') {
+      const work=this.#required('work',input.workId);this.#version(work,input,true);
+      requireValue(canCompleteResult(work),'当前工作不能仅补交已有结果','INVALID_STATE');
+      const information=input.information??'';
+      requireValue(typeof information==='string','结果位置或说明须为文字');bounded(information);
+      work.resultRecovery={runId:work.result.runId,information};
+      work.result=null;work.wait=null;
+      work.status=work.modelConsent?'queued':'awaiting_model';
+      return this.#saveWork(work);
+    }
     if(input.type==='work.rework') {
       const work=this.#required('work',input.workId); this.#version(work,input);
       requireValue(['review','accepted','failed','cancelled','paused'].includes(work.status),'当前任务状态不支持返工','INVALID_STATE');
-      requireValue(!work.wait?.missingInformation,'请先补充原操作所需信息','INVALID_STATE');
+      requireValue(!work.wait?.missingInformation || resultIncomplete(work),'请先补充原操作所需信息','INVALID_STATE');
       const preview=this.#reworkPreview(work.id),feedback=text(input.feedback,'返工反馈');
       const selected=input.rerunWorkIds??[];
       requireValue(Array.isArray(selected) && new Set(selected).size===selected.length && selected.every(id=>preview.affected.some(a=>a.workId===id)),'返工范围须来自当前影响预览');
@@ -1412,12 +1450,14 @@ export class LoomStore {
           const consumer=this.#required('work',affected.workId);
           if(selected.includes(consumer.id)) {
             consumer.feedback=feedback;consumer.result=null;consumer.inputChanges=[];consumer.wait=null;
+            delete consumer.resultRecovery;
             consumer.status=consumer.modelConsent?'queued':'awaiting_model';
           } else consumer.inputChanges.push({workId:work.id,resultVersion:work.result?.version??null,at:timestamp,consumedResults:affected.consumedResults});
           this.#saveWork(consumer);this.#event('work.reworkImpact',consumer,actor,{sourceWorkId:work.id,rerun:selected.includes(consumer.id)});
         }
       }
       work.feedback=feedback;work.result=null;work.inputChanges=[];work.wait=null;
+      delete work.resultRecovery;
       work.status=work.modelConsent?'queued':'awaiting_model';
       return this.#saveWork(work);
     }
@@ -1486,6 +1526,7 @@ export class LoomStore {
     if(input.type==='work.accept') {
       requireValue(actor.kind==='user','验收须由用户确认','FORBIDDEN');
       const work=this.#required('work',input.workId); this.#version(work,input,true);
+      requireValue(!resultIncomplete(work),'须先补齐必需结果','MISSING_OUTPUT');
       requireValue(work.status==='review','任务须有待验收结果','INVALID_STATE');
       requireValue(input.runId===work.result.runId,'须验收当前运行结果','CONFLICT');
       const run=this.#required('run',input.runId);

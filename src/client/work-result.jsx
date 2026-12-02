@@ -149,10 +149,10 @@ function InvestigationDetail({ investigation, result, api, workspaceId, onRelate
   </section>;
 }
 
-function Verdict({ result, retry }) {
+function Verdict({ result, retry, incomplete = false }) {
   const references = Array.isArray(result.review?.evidence) ? result.review.evidence : result.review?.evidence?.references;
   return <>
-    {result.review && <section><h4>预验收 · {result.review.source === 'acceptance-error' ? '暂不可用' : result.review.passed ? '通过' : '待处理'}</h4>
+    {result.review && <section><h4>{incomplete ? '交付缺项' : `预验收 · ${result.review.source === 'acceptance-error' ? '暂不可用' : result.review.passed ? '通过' : '待处理'}`}</h4>
       <SummaryText>{result.review.summary}</SummaryText>{retry}
       {Array.isArray(references) && references.length > 0 && <details><summary>验收依据</summary><ul>{references.filter(item => typeof item === 'string').map((item, index) => <li key={index}><SummaryText>{item}</SummaryText></li>)}</ul></details>}
     </section>}
@@ -262,11 +262,11 @@ export function retryEvidenceIssue(run) {
 export function WorkOutputs({ status, result, onOpen, retry }) {
   const files = result?.deliverables ?? [];
   return <section aria-label="工作输出"><h3>完成情况</h3>
-    <p>{status === 'proposed' ? '尚未执行' : status === 'review' ? result.review?.source === 'acceptance-error' ? '执行已完成，结果仍在' : '执行完成，待验收' : statusLabel(status)}</p>
+    <p>{status === 'proposed' ? '尚未执行' : status === 'needs_result' ? '本轮已结束，等待补齐验收所需的交付。' : status === 'review' ? result.review?.source === 'acceptance-error' ? '执行已完成，结果仍在' : '执行完成，待验收' : statusLabel(status)}</p>
     {files.length > 0 && <><h4>交付文件</h4><ul>{files.map(file => <li key={`${result.runId}:${file.path}`}>
       <ReaderEntry title={file.title} onOpen={onOpen && (() => onOpen(file))} /> {file.title !== file.path && <code>{file.path}</code>}
     </li>)}</ul></>}
-    {status === 'review' && <><Checks checks={result.checks} /><Verdict result={result} retry={retry} /></>}
+    {['review', 'needs_result'].includes(status) && <><Checks checks={result.checks} /><Verdict result={result} retry={retry} incomplete={status === 'needs_result'} /></>}
   </section>;
 }
 
@@ -295,8 +295,8 @@ export function WorkReport({ result, status, wait, investigation, run, workspace
     <InvestigationDetail {...{ investigation, result, api, workspaceId, onRelatedWork, evidenceOpen, onEvidenceChange }} />
     <NativeDiagnostic run={run} />
     {result ? <>{result.summary && <><h4>执行摘要</h4><SummaryText label="完整摘要">{result.summary}</SummaryText></>}
-      <Checks checks={result.checks ?? []} /><Verdict result={result} retry={retry} />
-      {!result.acceptance && <p className="loom-hint">{status === 'review' ? '待验收' : '尚未验收'}</p>}
+      <Checks checks={result.checks ?? []} /><Verdict result={result} retry={retry} incomplete={status === 'needs_result'} />
+      {!result.acceptance && status !== 'needs_result' && <p className="loom-hint">{status === 'review' ? '待验收' : '尚未验收'}</p>}
     </> : <SummaryText>{run?.summary || (!wait && !investigation && !run?.nativeFault && !current.length && (status === 'proposed' ? '尚未执行' : '本次暂无执行报告'))}</SummaryText>}
     {byRun.size > 0 && <div className="loom-actions"><button type="button" aria-expanded={showHistory} onClick={() => setShowHistory(value => !value)}>查看以往报告</button></div>}
     {byRun.size > 0 && showHistory && <section aria-label="以往报告">{Array.from(byRun, ([id, docs]) => <section key={id}>
