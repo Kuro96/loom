@@ -55,10 +55,15 @@ const workDecisionSQL=`CASE
   WHEN status IN ('dispatching','running') THEN ${nativeDecisionSQL}
   WHEN status='review' THEN 'result'
   WHEN status='paused' AND json_type(body,'$.wait.missingInformation')='text' THEN 'external_input'
+  WHEN status='paused' AND json_type(body,'$.wait.coordination.failure')='text' THEN 'coordination_retry'
   END`;
 const workCategorySQL=`CASE WHEN status IN ('accepted','cancelled') THEN 'completed'
   WHEN (${workDecisionSQL}) IS NOT NULL THEN 'interaction' ELSE 'pending' END`;
 const now = () => new Date().toISOString();
+const maxCoordinationAttempts=3;
+const dueCoordinationSQL=`CASE WHEN json_extract(w.body,'$.wait.coordination.attempt')>=${maxCoordinationAttempts}
+  AND json_type(w.body,'$.wait.coordination.claimedAt') IS NULL THEN json_extract(w.body,'$.wait.nextCheckAt')
+  ELSE COALESCE(json_extract(w.body,'$.wait.coordination.retryAt'),json_extract(w.body,'$.wait.nextCheckAt')) END`;
 function recordBody(kind,row) {
   const value=JSON.parse(row.body);
   if(kind==='work') value.documents??=[];
@@ -543,8 +548,8 @@ export class LoomStore {
       WHERE w.status='waiting' AND json_extract(p.body,'$.active')=1
       AND json_type(p.body,'$.coordinationPaused') IS NOT 'true'
       AND (CASE WHEN ? IS NULL THEN json_extract(w.body,'$.wait.kind') IS NOT 'help' ELSE w.workspaceId=? END)
-      AND julianday(COALESCE(json_extract(w.body,'$.wait.coordination.retryAt'),json_extract(w.body,'$.wait.nextCheckAt')))<=julianday(?)
-      ORDER BY julianday(COALESCE(json_extract(w.body,'$.wait.coordination.retryAt'),json_extract(w.body,'$.wait.nextCheckAt'))),w.seq LIMIT 1`).get(workspaceId,workspaceId,at);
+      AND julianday(${dueCoordinationSQL})<=julianday(?)
+      ORDER BY julianday(${dueCoordinationSQL}),w.seq LIMIT 1`).get(workspaceId,workspaceId,at);
     return row===undefined ? null : recordBody('work',row);
   }
   claimExternalWait(workId,version,at=now()) {
@@ -553,14 +558,59 @@ export class LoomStore {
       if(work===null || work.status!=='waiting' || work.version!==version) return null;
       const project=this.#get('workspace',work.workspaceId);
       if(project?.active!==true || project.coordinationPaused) return null;
-      if(zonedTime(work.wait.coordination?.retryAt??work.wait.nextCheckAt)>zonedTime(at)) return null;
-      const actionId=work.wait.coordination?.actionId??randomUUID();
-      const attempt=(work.wait.coordination?.attempt??0)+1;
+      if(!work.wait.nextCheckAt) return null;
+      const previous=work.wait.coordination;
+      const legacy=previous?.attempt>=maxCoordinationAttempts && previous.claimedAt===undefined;
+      if(zonedTime((legacy?undefined:previous?.retryAt)??work.wait.nextCheckAt)>zonedTime(at)) return null;
+      if(previous?.attempt>=maxCoordinationAttempts && !legacy) {
+        this.#coordinationIncomplete(work,'interrupted');
+        return null;
+      }
+      const actionId=previous?.actionId??randomUUID();
+      const attempt=(previous?.attempt??0)+1;
       const retryAt=new Date(zonedTime(at)+Math.min(30*60000,60000*2**Math.min(attempt-1,5))).toISOString();
-      work.wait={...work.wait,coordination:{actionId,attempt,retryAt}};
+      work.wait={...work.wait,coordination:{...previous,actionId,attempt,retryAt,claimedAt:at}};
       this.#saveWork(work);
       this.#event('work.waitCoordination',work,{kind:'host'},{actionId,operationId:work.wait.operationId,version:work.version,sessionId:work.sessionId,attempt,retryAt});
       return work;
+    });
+  }
+  finishCoordinationAttempt(claim,failure) {
+    return this.#transaction(()=>{
+      const work=this.#get('work',claim.id);
+      if(work===null || work.status!=='waiting' || work.version!==claim.version) return null;
+      if(work.wait.coordination.actionId!==claim.wait.coordination.actionId) return null;
+      return this.#coordinationIncomplete(work,failure);
+    });
+  }
+  #coordinationIncomplete(work,failure) {
+    const {wait}=work,{coordination}=wait;
+    wait.coordination={...coordination,failure};
+    if(coordination.attempt>=maxCoordinationAttempts) {
+      work.status='paused';
+      const missingInformation=wait.help?.missingInformation??wait.pendingInformation;
+      if(missingInformation) wait.missingInformation=missingInformation;
+    }
+    this.#saveWork(work);
+    this.#event('work.coordinationIncomplete',work,{kind:'host'},
+      {actionId:coordination.actionId,attempt:coordination.attempt,failure,status:work.status});
+    return work;
+  }
+  reconcileInvestigations() {
+    const rows=this.#db.prepare(`SELECT p.body FROM works p LEFT JOIN works c ON c.id=json_extract(p.body,'$.wait.investigation.workId')
+      WHERE p.status='waiting' AND json_extract(p.body,'$.wait.investigation.status')='pending'
+      AND (c.id IS NULL OR c.status NOT IN ('queued','dispatching','running','pause_requested','cancel_requested')
+        OR json_extract(c.body,'$.investigation.parentVersion') IS NOT json_extract(p.body,'$.version'))`).all();
+    if(rows.length===0) return;
+    this.#transaction(()=>{
+      for(const row of rows) {
+        const work=recordBody('work',row);
+        const {workId,actionId}=work.wait.investigation;
+        work.wait.investigation.status='failed';
+        work.wait.nextCheckAt=now();
+        this.#saveWork(work);
+        this.#event('work.investigationInterrupted',work,{kind:'host'},{childWorkId:workId,actionId});
+      }
     });
   }
   wakeWaiting(at=now(),limit=20) {
@@ -1306,7 +1356,7 @@ export class LoomStore {
         this.#version(work,input,true);
         const information=text(input.information,'补充信息');
         bounded(information);
-        const {missingInformation,...reference}=work.wait;
+        const {missingInformation,coordination,...reference}=work.wait;
         work.wait={...reference,information};
       } else requireValue(input.information===undefined,'当前工作没有待补信息');
       if(work.wait?.investigation?.status==='pending') {
@@ -1338,7 +1388,7 @@ export class LoomStore {
       const target=kind==='pause'?'paused':'cancelled', requested=`${kind}_requested`;
       if([target,requested].includes(work.status)) return work;
       requireValue(work.status!=='accepted' && work.status!=='cancelled' && !(kind==='pause'&&work.status==='cancel_requested'),'当前任务状态不支持此控制','INVALID_STATE');
-      const revokeCoordination=kind==='pause' && work.status==='waiting';
+      const revokeCoordination=work.status==='waiting';
       const row=this.#db.prepare(`SELECT body FROM runs WHERE workId=? AND status IN ${activeRunSQL}`).get(work.id);
       if(row) {
         const run=JSON.parse(row.body);
@@ -1351,7 +1401,7 @@ export class LoomStore {
           runId:run.id,sessionId:run.sessionId,requestId:randomUUID(),kind,status:'pending',attempts:0,actor,createdAt:timestamp};
         this.#put('control',control);
       } else work.status=target;
-      return revokeCoordination?this.#saveRevokingCoordination(work,actor,timestamp,'work-paused'):this.#saveWork(work);
+      return revokeCoordination?this.#saveRevokingCoordination(work,actor,timestamp,kind==='pause'?'work-paused':'work-cancelled'):this.#saveWork(work);
     }
     if(input.type==='work.releaseGate') {
       requireValue(actor.kind==='user','人工关卡须由用户释放','FORBIDDEN');

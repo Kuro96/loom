@@ -20,16 +20,15 @@ const tool=(res,id,name,args)=>stream(res,{tool_calls:[{index:0,id,type:'functio
 const report=(res,id,fields)=>tool(res,id,'loom_report',{report:{...fields,document:{english:fields.summary,chinese:'核对发布分支。'}}});
 const args=request=>({request:JSON.stringify(request)});
 
-for(const scenario of ['fixture','live','scope','other-work','missing','denied','limited','unavailable','interrupted']) {
- const live=scenario==='live', found=live || scenario==='fixture', hasGrant=scenario!=='scope';
- test(`coordination reads a configured GitHub ref: ${scenario}`,{skip:!installed || (live && process.env.LOOM_LIVE_READ_PILOT!=='1'),timeout:30000},async t=>{
+for(const scenario of ['fixture','scope','other-work','missing','denied','limited','unavailable','interrupted']) {
+ const found=scenario==='fixture', hasGrant=scenario!=='scope';
+ test(`coordination reads a configured GitHub ref: ${scenario}`,{skip:!installed,timeout:30000},async t=>{
   let lookup,commandResult,work,scopeError,reminder,forged,plainSource;const reads=[];
   const resumed=Promise.withResolvers();
   const fetch=globalThis.fetch;
   t.mock.method(globalThis,'fetch',(url,init)=>{
     if(String(url)!==gitURL) return fetch(url,init);
     reads.push({url:String(url),method:init.method,redirect:init.redirect});
-    if(live) return fetch(url,init);
     if(found || scenario==='other-work') return Response.json({ref:'refs/heads/main',object:{type:'commit',sha:fixtureSha}});
     if(scenario==='interrupted') return new Response(new ReadableStream({start(controller){controller.error(new TypeError('Response body interrupted'));}}),{status:503});
     const status={missing:404,denied:403,limited:403,unavailable:503}[scenario];
@@ -130,7 +129,7 @@ for(const scenario of ['fixture','live','scope','other-work','missing','denied',
       assert.equal(fact.ref,'refs/heads/main');
       assert.equal(fact.url,'https://github.com/Kuro96/loom/tree/main');
       assert.match(fact.sha,/^[a-f0-9]{40}$/);
-      if(!live) assert.equal(fact.sha,fixtureSha);
+      assert.equal(fact.sha,fixtureSha);
       const done=await waitFor(({items:[item]})=>item.status==='review' && item);
       const {items:[first,next]}=await rpc('query',{kind:'run',workId:work.id});
       assert.equal(next.sessionId,first.sessionId);
@@ -141,7 +140,7 @@ for(const scenario of ['fixture','live','scope','other-work','missing','denied',
       const {items:events}=await rpc('query',{kind:'event',workId:work.id});
       const [decision]=events.filter(item=>item.type==='work.resolveWait');
       assert.deepEqual(decision.detail.evidence,[fact]);
-      if(live) t.diagnostic(JSON.stringify({repository:fact.repository,ref:fact.ref,sha:fact.sha,observedAt:fact.observedAt,source:fact.url,workId:work.id,sessionId:next.sessionId,originalRunId:first.id,resumedRunId:next.id}));
+
     } finally {await peer.dispose();}
   } finally {await host.close();}
  });

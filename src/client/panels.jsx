@@ -165,7 +165,7 @@ export function WorkDetail({ work, works, workspaces = [], workflows = [], sourc
   const coordinating = Boolean(work.wait?.nextCheckAt) || work.wait?.investigation?.status === 'pending';
   const resumeCoordination = status === 'paused' && !pendingConsent && !needsInformation && coordinating;
   const pauseControls = (status === 'waiting' && coordinating || resumeCoordination) && <div className="loom-actions"><button type="button" disabled={busy}
-    onClick={() => command(resumeCoordination ? 'work.resume' : 'work.pause')}>{resumeCoordination ? '恢复自动协调' : '暂停自动协调'}</button></div>;
+    onClick={() => command(resumeCoordination ? 'work.resume' : 'work.pause')}>{resumeCoordination ? (work.wait.coordination?.failure ? '重试后台查证' : '恢复自动协调') : '暂停自动协调'}</button></div>;
   const questionControls = needsInformation && (activeForm === 'external'
     ? <FeedbackForm key={form.version} work={work} api={api} busy={busy} onAction={onAction} onClose={() => setForm(null)} mode="external" />
     : <div className="loom-actions"><button className="loom-primary" type="button" disabled={busy} onClick={() => openForm('external')}>补充信息</button></div>);

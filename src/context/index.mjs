@@ -436,7 +436,16 @@ export async function createLoomContext(ctx, options) {
     listBusSkills:signal=>listBusSkills(ctx,state.value.current?.sessionId,signal),
     ...(projects===null?{}:{dispatchExternalWait(workspaceId,claim){
       if(mainBusBusy()) return Promise.resolve();
-      return projects.dispatch(workspaceId,()=>mainBusBusy()?null:claim());
+      let attempted=false;
+      const guardedClaim=()=>{
+        if(attempted || mainBusBusy()) return null;
+        attempted=true;
+        return claim();
+      };
+      return projects.dispatch(workspaceId,guardedClaim).catch(error=>{
+        guardedClaim();
+        throw error;
+      });
     },stopCoordination:()=>projects.dispose()}),
     bindAgent,bindCurrent,
     getBus:()=>structuredClone(state.value.current),

@@ -22,7 +22,7 @@ export class LoomEngine {
     this.active=null; this.timer=null; this.error=null; this.lastTick=null;
     this.sentControls=new Set();
     this.controlActive=null;
-    this.coordinationActive=new Map(); this.coordinationRetryAt=new Map(); this.lastCoordinationWorkspace=null;
+    this.coordinationActive=new Map(); this.lastCoordinationWorkspace=null;
     this.verifications=new Map();
   }
 
@@ -192,6 +192,7 @@ export class LoomEngine {
     await this.control();
     this.abort.signal.throwIfAborted();
     this.store.recordDependencyBlockers();
+    this.store.reconcileInvestigations();
     if(this.context.dispatchExternalWait) this.coordinateWaiting(workspaces);
     else this.store.wakeWaiting();
     for(const run of this.store.recoverableRuns()) {
@@ -214,16 +215,21 @@ export class LoomEngine {
     for(let offset=0;offset<workspaces.length;offset++) {
       if(this.coordinationActive.size>=MAX_PROJECT_COORDINATORS) return;
       const {workspaceId}=workspaces[(start+offset)%workspaces.length];
-      if(this.coordinationActive.has(workspaceId) || Date.now()<(this.coordinationRetryAt.get(workspaceId)??0)) continue;
+      if(this.coordinationActive.has(workspaceId)) continue;
       const waiting=this.store.nextExternalWait(at,workspaceId);
       if(waiting===null) continue;
-      this.coordinationRetryAt.delete(workspaceId);
+      let claim=null;
       const task=this.context.dispatchExternalWait(workspaceId,()=>{
         if(this.abort.signal.aborted) return null;
-        return this.store.claimExternalWait(waiting.id,waiting.version);
+        return claim=this.store.claimExternalWait(waiting.id,waiting.version);
       }).catch(error=>{
         if(this.abort.signal.aborted) return;
-        this.coordinationRetryAt.set(workspaceId,Date.now()+60000);
+        this.ctx.logger.error(error);
+        return 'unavailable';
+      }).then(failure=>{
+        if(failure && claim!==null && !this.abort.signal.aborted) this.store.finishCoordinationAttempt(claim,failure);
+      }).catch(error=>{
+        this.error={message:error.message,stack:error.stack,time:new Date().toISOString()};
         this.ctx.logger.error(error);
       }).finally(()=>this.coordinationActive.delete(workspaceId));
       this.coordinationActive.set(workspaceId,task);

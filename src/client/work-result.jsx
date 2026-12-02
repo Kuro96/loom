@@ -85,6 +85,10 @@ function SourceEvidence({ handoff }) {
 export function workWaitReason(wait) {
   return wait.help?.missingInformation || wait.reason || wait.condition;
 }
+const coordinationFailures = {
+  'not-admitted': '后台查证未能启动', 'no-decision': '后台查证未提交结果',
+  unavailable: '项目协调暂不可用', interrupted: '后台查证中断',
+};
 
 function WaitDetail({ wait, status, run, workspaceId, sessionId, api, onRelatedWork, pauseControls, projectPaused, questionControls, evidenceOpen, onEvidenceChange }) {
   if (!wait) return null;
@@ -99,18 +103,19 @@ function WaitDetail({ wait, status, run, workspaceId, sessionId, api, onRelatedW
   const continuable = ['queued', 'dispatching', 'running'].includes(status);
   const attempted = help?.attempted || (!handoff && wait.attempted);
   const investigating = waiting && investigation?.status === 'pending';
+  const failure = coordinationFailures[wait.coordination?.failure];
   return <section className="loom-coordination" aria-label="工作协调">
     {question ? <p className="loom-warning">{question}</p>
       : waiting && projectPaused ? <p className="loom-hint">项目协调已暂停</p>
-      : waiting ? <p className="loom-warning">{investigation?.status === 'pending' ? '后台正在查证' : investigation?.status === 'failed' ? '协查未核实结果，等待后台复查' : wait.coordination ? '已安排后台查证' : '等待后台复查'}</p>
+      : waiting ? <p className="loom-warning">{investigating ? '等待关联协查结果' : failure ? `${failure} · 等待重试` : investigation?.status === 'failed' ? '协查未核实结果，等待后台复查' : '等待后台复查'}</p>
       : continuable && wait.information ? <p className="loom-coordination-receipt" role="status">已提交补充信息 · {status === 'running' ? '原工作执行中' : '等待原工作继续'}</p>
       : admitted ? <p className="loom-coordination-receipt">已交回原工作</p>
       : continuable && handoff?.information ? <p className="loom-coordination-receipt">已核实线索，等待原工作继续</p>
-      : paused ? <p className="loom-hint">已暂停自动协调</p>
+      : paused ? <p className="loom-hint">{failure ? `${failure} · 需要重试` : '已暂停自动协调'}</p>
       : status === 'cancelled' && wait.remoteRef ? <p className="loom-warning">本地跟踪已结束 · 远端结果待核实</p> : null}
     <dl className="loom-summary">
       {reason && reason !== question && <><dt>{waiting || paused ? '卡点' : '原卡点'}</dt><dd>{reason}</dd></>}
-      {(waiting || paused && !question) && <><dt>负责人</dt><dd>项目后台总控</dd></>}
+      {question && failure && <><dt>查证状态</dt><dd>{failure}</dd></>}
       {investigation && <><dt>{investigating ? '当前动作' : '关联协查'}</dt><dd>
         {onRelatedWork ? <button className="loom-coordination-link" type="button" onClick={() => onRelatedWork(investigation.workId)}>查看协查工作</button> : '协查工作'}（只读）</dd></>}
       {waiting && !investigating && !projectPaused && <><dt>当前动作</dt><dd>{wait.checkMethod || (help ? '查证缺失信息' : '核对外部结果')}</dd></>}

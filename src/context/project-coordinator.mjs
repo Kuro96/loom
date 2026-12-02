@@ -40,6 +40,14 @@ function sameHeader(header,sessionId,workspace) {
 function sameSelection(a,b) {
   return a.provider===b.provider && a.model===b.model && a.reasoningEffort===b.reasoningEffort;
 }
+const contextForms=new Map([
+  ['time-context','snapshot'],['runtime-context','snapshot'],['tmux-context','snapshot'],
+  ['agent-instructions','instructions'],['skill-catalog','catalog'],
+  ['model-selection','notice'],['plan-mode','notice'],['repeat-tool-reminder','notice'],
+]);
+function businessMessages(messages) {
+  return messages.filter(({source})=>!contextForms.has(source.kind) || contextForms.get(source.kind)!==source.form);
+}
 function sameWork(work,active) {
   return work!==null && (work.status===undefined || work.status==='waiting') && work.id===active.scope.workId && work.workspaceId===active.scope.workspaceId &&
     work.version===active.scope.expectedVersion && work.sessionId===active.sessionId && work.wait?.operationId===active.operationId &&
@@ -116,20 +124,31 @@ export function createProjectCoordinator(ctx,{instanceId,role,query,getWork,sear
       });
       scoped.systemPrompt.section({name:'loom:project-coordinator',order:0,text:SYSTEM,complete:true,interpolate:false});
       scoped.systemPrompt.suppressRuntimeContext();
+      // DSH re-evaluates required context after request preparation, before admitting input.
+      scoped.systemPrompt.context({name:'loom:coordination-admission',order:0,required:true,text:()=>{
+        const {active}=entry;
+        if(active!==null && active.turn!==null && !active.decided) {
+          lifetime.throwIfAborted();
+          assertMembership(workspace,id);
+          if(!sameWork(getWork(active.scope.workId),active)) throw contextError('CONFLICT','协调已撤回');
+        }
+        return '';
+      }});
       scoped.on('agent/pre-step',async(step,next)=>{
         const {active}=entry;
         if(lifetime.aborted || active===null || !sameSelection(step.modelSelection,active.selection)) return {kind:'reject'};
         const first=active.turn===null;
+        const offered=businessMessages(step.messages);
         if(first) {
-          if(step.step!==1 || step.messages.length!==1 || !isDeepStrictEqual(step.messages[0],active.message) ||
+          if(step.step!==1 || !isDeepStrictEqual(offered,[active.message]) ||
             !sameWork(getWork(active.scope.workId),active)) return {kind:'reject'};
-        } else if(step.turn!==active.turn || !active.admitted || step.messages.length!==0) return {kind:'reject'};
+        } else if(step.turn!==active.turn || !active.admitted || offered.length!==0) return {kind:'reject'};
         assertMembership(workspace,id);
         const decision=await next();
         if(decision.kind!=='enter') return decision;
         const expected=first?[active.message]:[];
         if(lifetime.aborted || (!active.decided && !sameWork(getWork(active.scope.workId),active)) ||
-          !isDeepStrictEqual(decision.messages,expected)) return {kind:'reject'};
+          !isDeepStrictEqual(businessMessages(decision.messages),expected)) return {kind:'reject'};
         assertMembership(workspace,id);
         if(first) active.turn=step.turn;
         return decision;
@@ -137,12 +156,12 @@ export function createProjectCoordinator(ctx,{instanceId,role,query,getWork,sear
       scoped.on('session/event',(changed,event)=>{
         const {active}=entry;
         if(changed!==session || active===null || active.turn===null) return;
-        if(event.type==='user/message' && isDeepStrictEqual(event.data,active.message)) active.admitted=true;
+        if(event.type==='user/message' && isDeepStrictEqual(event.data,active.message)) active.admitted=active.entered=true;
         if(event.data.turn!==active.turn) return;
         if(event.type==='assistant/message') {
           for(const block of event.data.message.content) if(block.type==='tool-call') active.calls.set(block.id,block);
         } else if(event.type==='step/end') active.calls.clear();
-        else if(event.type==='turn/end') active.admitted=false;
+        else if(event.type==='turn/end') {active.admitted=false;active.ended=event.data.reason.kind;}
       });
       const tools=createContextTools({
         defineTool:definition=>{
@@ -301,6 +320,7 @@ export function createProjectCoordinator(ctx,{instanceId,role,query,getWork,sear
     const selection=await role();
     const entry=await ensure(workspace,selection);
     const {agent}=entry;
+    let active;
     try {
       if(lifetime.aborted || agent.status!=='idle') return;
       await agent.runMaintenance(()=>{
@@ -315,7 +335,7 @@ export function createProjectCoordinator(ctx,{instanceId,role,query,getWork,sear
         const actionId=work.wait?.coordination?.actionId;
         if(work.workspaceId!==workspaceId || !work.wait?.operationId || typeof actionId!=='string') throw identityError(agent.id);
         const {kind,help,remoteRef,operationId,supplements=[]}=work.wait;
-        const active={scope,operationId,actionId,sessionId:work.sessionId,selection,turn:null,admitted:false,decided:false,calls:new Map(),evidence:new Map()};
+        active={scope,operationId,actionId,sessionId:work.sessionId,selection,turn:null,admitted:false,entered:false,decided:false,calls:new Map(),evidence:new Map()};
         if(!sameWork(getWork(work.id),active)) throw contextError('CONFLICT','外部等待版本已变化');
         const latest=supplements.slice(-4);
         const preview=latest.map(value=>Array.from(value).slice(0,512).join(''));
@@ -329,6 +349,11 @@ export function createProjectCoordinator(ctx,{instanceId,role,query,getWork,sear
         agent.followup(active.message);
       });
       await agent.whenIdle();
+      if(active && !active.decided) {
+        if(active.ended==='error') return 'unavailable';
+        if(active.ended==='aborted') return 'interrupted';
+        return active.entered?'no-decision':'not-admitted';
+      }
     } finally {entry.active=null;}
   }
 

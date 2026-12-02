@@ -12,6 +12,7 @@ const actions = {
   native_other: ['执行对话中有待处理请求', '查看待处理请求'],
   result: ['执行已完成，结果待验收', '查看结果'],
   external_input: ['外部核对需要补充信息', '查看待补信息'],
+  coordination_retry: ['后台查证需要重试', '查看卡点'],
 };
 
 export function WorkRow({ row, workspaceId, workflowFilter, workflows, workspaces, busy, onDetail, onDecision }) {

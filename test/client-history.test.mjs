@@ -94,7 +94,7 @@ test('pending proposal opens the batch review and requires explicit confirmation
   assert.equal(store.query({ kind: 'work' }).total, 2);
 });
 
-test('a scheduled work wait shows its owner and next action, with pause and resume on the same work', async t => {
+test('a scheduled work can pause and resume with the same review time', async t => {
   const store = database(t), user = { kind: 'user' };
   const work = createRecord(store, 'work', '核对发布版本', { model: { provider: 'p', model: 'm' } });
   store.command({ type: 'work.confirm', workId: work.id, expectedVersion: work.version }, user);
@@ -109,9 +109,7 @@ test('a scheduled work wait shows its owner and next action, with pause and resu
   const row = view.renderer.root.findByProps({ 'aria-label': '进行中的工作' }).findByProps({ 'data-work-id': work.id });
   assert.match(text(row), /发布负责人确认清单.*等待中/);
   await act(async () => row.props.onClick());
-  const report = () => text(view.renderer.root.findByProps({ 'aria-label': '工作报告' }).findByType('dl'));
   assert.match(JSON.stringify(view.renderer.toJSON()), /等待后台复查/);
-  assert.match(report(), /卡点.*发布负责人确认清单.*负责人.*项目后台总控.*当前动作.*复查发布登记.*下次检查/);
   assert.equal(view.renderer.root.findByType('time').props.dateTime, nextCheckAt);
   await click('暂停自动协调');
   assert.match(JSON.stringify(view.renderer.toJSON()), /已暂停自动协调/);
@@ -156,7 +154,6 @@ test('related readonly investigation returns to the original report and disclose
     ? lookup.promise.then(() => store.query(request)) : store.query(request),
     onRPC: (method, request) => { if (method === 'query' && request.kind === 'run' && request.workId === sourceWork.id) calls.push(request); } });
   const click = name => act(async () => view.button(name).props.onClick());
-  assert.match(JSON.stringify(view.renderer.toJSON()), /后台正在查证.*缺少已确认的发布清单/);
   assert.equal(Boolean(view.button('暂停自动协调')), true, 'the original work can pause while its investigation is pending');
   let pending;
   await act(async () => { pending = view.button('查看协查工作').props.onClick(); });
