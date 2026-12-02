@@ -239,7 +239,6 @@ export class LoomStore {
         status:'dispatching',cursor:-1,createdAt:now()};
       if(recovery!==undefined) {
         run.resultRecovery=recovery;
-        run.permissionPreset='read-only';
         run.prompt=`仅补交「${work.title}」的已有结果。根据本会话和项目内的实际凭据提交 loom_report；只读取已有文件，业务执行保持原状。凭据不足时说明具体缺项，不猜测结果。`+
           `\n原工作：${work.description}\n补充的结果位置或说明：${recovery.information || '从本会话定位已有凭据'}`;
       }

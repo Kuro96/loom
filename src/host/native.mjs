@@ -149,7 +149,8 @@ export class NativeHarness {
     if(latest.running || (latest.queue!==null && latest.queue.length)) throw new NativeRunFailure('准备执行','session/agent-busy',new Error('模型选择期间会话已变为忙碌'));
     agent.model.select(run.model);
     if(!sameModel(agent.model.current(),run.model)) throw new Error('执行模型设置读回不一致');
-    if(!run.acceptedAt) applyPermissionPreset(this.ctx,agent.session,run.permissionPreset ?? null);
+    // Recovery is restricted by the worker guard for this run; the session preset is durable.
+    if(!run.acceptedAt && run.resultRecovery===undefined) applyPermissionPreset(this.ctx,agent.session,run.permissionPreset ?? null);
     return {cursor:run.deliveryAttempts?run.cursor:latest.cursor,delivered:false};
   }
 
