@@ -6,6 +6,13 @@ import { GateEvidence, pendingInteraction, retryEvidenceIssue, WorkInputs, WorkO
 
 import { batchActionLabel, reviewLabel } from './reader-fields.mjs';
 
+function DispatchSources({ evidence }) {
+  if (!evidence?.sources.length) return null;
+  return <details><summary>派发依据 · {evidence.sources.length}</summary><ul>{evidence.sources.map((source, index) => <li key={index}>
+    <strong>{source.title}</strong> <span className="loom-hint">{source.locator}</span><p>{source.quote}</p>
+  </li>)}</ul></details>;
+}
+
 const liveStates = ['dispatching', 'running', 'pause_requested', 'cancel_requested'];
 
 // Coalesce workbench polls during a slow read; invalidate on target change.
@@ -93,7 +100,7 @@ function ProposedStage({ proposal, definition, stage, busy, onEdit, onReview, on
     {proposal.status === 'proposed' && onManage && <button type="button" disabled={busy} onClick={() => onManage('cancelUse',proposal)}>{batchActionLabel('取消',count)}</button>}
     {onManage && <button type="button" className="loom-danger-text" disabled={busy} onClick={() => onManage('deleteUse',proposal)}>{batchActionLabel('删除',count)}</button>}
   </>}>
-    {view === '输入' ? <WorkInputs inputs={stage.inputs} description={stage.instructions} stage={stage} definition={definition} parameters={proposal.parameters} />
+    {view === '输入' ? <><WorkInputs inputs={stage.inputs} description={stage.instructions} stage={stage} definition={definition} parameters={proposal.parameters} /><DispatchSources evidence={proposal.dispatchEvidence} /></>
       : view === '输出' ? <WorkOutputs status={proposal.status} /> : <WorkReport status={proposal.status} />}
   </DetailShell>;
 }
@@ -157,6 +164,8 @@ export function WorkDetail({ work, works, workspaces = [], workflows = [], sourc
   const needsExternalInput = Boolean(work.wait?.missingInformation);
   const canRework = !needsExternalInput && (['review', 'failed'].includes(status) || work.inputChanges.length > 0 && ['accepted', 'paused', 'cancelled'].includes(status));
   const missingOutput = status === 'review' && work.outputs.some(item => item.required && !Object.hasOwn(work.result.outputs ?? {}, item.name));
+  const missingEvidence = status === 'review' && work.result.evidence?.some(item => item.status !== 'found');
+  const unverifiedEvidence = status === 'review' && work.result.evidence?.length > 0 && work.result.review?.passed !== true;
   const openForm = kind => setForm({ kind, version: work.version });
   const activeForm = form?.version === work.version ? form.kind : null;
   const needsInformation = status === 'paused' && !pendingConsent && needsExternalInput;
@@ -184,7 +193,7 @@ export function WorkDetail({ work, works, workspaces = [], workflows = [], sourc
     {pendingConsent && work.model && <button className="loom-primary" type="button" disabled={busy} onClick={() => onConsent(work)}>{reviewLabel()}</button>}
     {pendingConsent && work.model && activeForm !== 'model' && <button type="button" disabled={busy} onClick={() => openForm('model')}>调整执行模型</button>}
     {view === '输入' && retry}
-    {status === 'review' && !missingOutput && <button className="loom-primary" type="button" disabled={busy} onClick={() => onAccept(work)}>验收结果</button>}
+    {status === 'review' && !missingOutput && !unverifiedEvidence && <button className="loom-primary" type="button" disabled={busy} onClick={() => onAccept(work)}>验收结果</button>}
     {canRework && !feedbackOpen && <button type="button" disabled={busy} onClick={() => openForm('rework')}>发起返工</button>}
     {canSteer && !feedbackOpen && <button type="button" disabled={busy} onClick={() => openForm('steer')}>补充执行要求</button>}
     {work.sessionId && !work.investigation && <button type="button" className={interaction ? 'loom-primary' : undefined} onClick={() => onOpenSession(work.sessionId, view)}>查看对话</button>}
@@ -200,14 +209,15 @@ export function WorkDetail({ work, works, workspaces = [], workflows = [], sourc
     {feedbackOpen && activeForm !== 'external' && <FeedbackForm key={activeForm} work={work} api={api} busy={busy} onAction={onAction} onClose={() => setForm(null)} mode={activeForm} />}
     {gatePending && <GateEvidence work={work} works={works} busy={busy} onRelease={() => command('work.releaseGate')} onOpenFile={onOpenFile} onOpenReport={onOpenReport} />}
     {!gatePending && blockers.length > 0 && <ul className="loom-blockers">{blockers.map((reason, index) => <li key={index}>{reason}</li>)}</ul>}
-    {missingOutput && <p className="loom-warning">缺少验收所需的结果，请发起返工。</p>}
+    {(missingOutput || missingEvidence) && <p className="loom-warning">{missingOutput ? '请通过返工补齐必需结果。' : '请通过返工补齐可核对的本次结果证据。'}</p>}
+    {unverifiedEvidence && !missingEvidence && !retryPending && <p className="loom-warning">{work.result.review?.summary || '结果证据等待复核。'}</p>}
     {retryIssue && <p className="loom-warning">{retryIssue}</p>}
     {retryPending && !missingOutput && current.loading && <p className="loom-hint">正在读取本次预验收证据…</p>}
     {['pause_requested', 'cancel_requested'].includes(status) && <StopStatus work={work} api={api} />}
     {interaction && <p className="loom-warning" role="status">{interaction}</p>}
     {work.inputChanges.length > 0 && <p className="loom-warning">上游结果已变更 · {work.inputChanges.map(change => `${works.find(item => item.id === change.workId)?.title ?? '来源工作'}（原结果版本 ${change.resultVersion}）`).join('、')}</p>}
     <ErrorNotice error={current.error} onRetry={current.retry} />
-    {view === '输入' ? <WorkInputs {...work} works={works} current={current} stage={stage} definition={workflow} />
+    {view === '输入' ? <><WorkInputs {...work} works={works} current={current} stage={stage} definition={workflow} /><DispatchSources evidence={work.dispatchEvidence} /></>
       : view === '输出' ? <WorkOutputs status={status} result={work.result} retry={retry} onOpen={onOpenFile && (file => onOpenFile(work, file))} />
       : <WorkReport {...work} {...{ api, retry, pauseControls, projectPaused, questionControls, onRelatedWork, evidenceOpen }} run={current.value} onEvidenceChange={trackEvidence} onOpen={onOpenReport && (doc => onOpenReport(work, doc))} />}
   </DetailShell>;

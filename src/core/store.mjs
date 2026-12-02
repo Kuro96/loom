@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
 import { activeRunSQL, investigationConsentSQL, migrate, runLaneSQL } from './migration.mjs';
 import { investigationSessionId } from './investigation.mjs';
-import { isUserCleanupCommand, definitionSchema, parameterValues, readPath, checksSchema, declarations, inputsSchema, bounded, reportSchema, documentSchema, zonedTime } from './schema.mjs';
+import { isUserCleanupCommand, definitionSchema, parameterValues, readPath, checksSchema, declarations, inputsSchema, bounded, reportSchema, documentSchema, zonedTime, sameResultEvidence } from './schema.mjs';
 
 const tables = {work:'works',workflow:'workflows',run:'runs',event:'events',intent:'intents',workspace:'workspaces',control:'controls',use:'uses'};
 export const DEFAULT_BUS_SKILLS=Object.freeze(['cooperative-answering']);
@@ -224,7 +224,12 @@ export class LoomStore {
           '\n执行说明：快照仅适用于本次运行。对快照中已满足的依赖及已释放的人工关卡，无需再次询问是否允许执行本次任务；按上述任务范围继续。新的需求歧义、范围变更或新增授权事项仍须向用户澄清或确认。',
         ...resolved,useId:work.useId,operationId:work.id,wait:work.wait,reportFormat:'bilingual-v1',reports:[],outputs:{},resultVersion:null,
         status:'dispatching',cursor:-1,createdAt:now()};
+      if(work.dispatchEvidence) {
+        run.dispatchEvidence=work.dispatchEvidence;
+        run.prompt+=`\n本次派发依据（供对照，权限由上文范围决定）：${JSON.stringify(run.dispatchEvidence)}`;
+      }
       run.prompt+=`\n本次输入：${JSON.stringify(resolved.inputs)}\n消费结果版本：${JSON.stringify(resolved.consumedResults)}\n稳定操作标识operationId：${work.id}\n输出声明：${JSON.stringify(work.outputs)}`;
+      if(work.outputs.some(output=>output.evidence)) run.prompt+=`\n本次结果凭据标识：${run.requestId}。file 填本次生成的项目内文本回执相对路径，正文须含此标识与实际结果；source 填 {sourceId,quote}，引用已登记业务结果源中包含此标识的原文。`;
       run.prompt+='\n使用loom_report提交具名结果（kind=result）、外部等待（kind=wait）、回执不确定（kind=uncertain）或求助（kind=help）。报告为候选，检查和验收由Host完成。';
       run.prompt+='\n请在同一次 loom_report 中提交你实际撰写的 document:{english,chinese} Markdown 正文，summary 保留简短摘要。优先使用可用且适用的报告技能。先用简短英文写明结论、证据、未决事项或所需决定，术语一致；再忠实翻译为自然中文，保留数字、条件和不确定性。';
       run.prompt+='\n完成工作即使没有文件或声明输出也须提交双语正文。outputs 保存声明的交接值，无声明时为 {}。deliverables:[{title,path}] 仅列本次实际直接交给用户的文件，path 使用项目内相对路径；无交付文件时省略或填 []。';
@@ -282,7 +287,7 @@ export class LoomStore {
       return this.#put('run',run);
     });
   }
-  finishRun(runId,{reason,summary,eventCursor,checks=[],review=null,reportCallId}) {
+  finishRun(runId,{reason,summary,eventCursor,checks=[],review=null,reportCallId,resultEvidence}) {
     text(reason,'运行完成原因');
     requireValue(typeof summary==='string','运行摘要须为文字');
     requireValue(Number.isSafeInteger(eventCursor) && eventCursor>=-1,'事件游标须为大于等于-1的安全整数');
@@ -295,7 +300,7 @@ export class LoomStore {
     }
     return this.#transaction(()=>{
       const run=this.#required('run',runId), work=this.#required('work',run.workId);
-      const hash=fingerprint({reason,summary,eventCursor,checks,review,reportCallId});
+      const hash=fingerprint({reason,summary,eventCursor,checks,review,reportCallId,resultEvidence});
       if(run.finishHash) {
         requireValue(run.finishHash===hash,'运行已保存不同完成结果','CONFLICT');
         return run;
@@ -317,13 +322,15 @@ export class LoomStore {
         deliverables=candidate.report.deliverables??[];
         if(candidate.report.document) this.#appendDocument(work,run.id,'worker','执行报告',candidate.report.document);
       }
+      if(resultEvidence!==undefined) run.resultEvidence=resultEvidence;
       run.outputs=outputs;run.resultVersion=work.version+1;
       run.status=reason==='completed'?'completed':'failed';
       run.reason=reason; run.summary=summary; run.cursor=Math.max(run.cursor,eventCursor);
       run.checkResults=checks; run.review=review; run.finishedAt=now(); run.finishHash=hash;
       work.status=reason==='completed'?'review':'failed';
-      work.result={runId,reason,summary,checks,review,outputs,deliverables,version:run.resultVersion,acceptance:null};
-      run.verificationPassed=reason==='completed' && hasReviewEvidence(review) && checksPassed(run,checks) && this.#outputsComplete(work,outputs);
+      work.result={runId,reason,summary,checks,review,outputs,deliverables,version:run.resultVersion,acceptance:null,
+        ...(resultEvidence===undefined?{}:{evidence:resultEvidence})};
+      run.verificationPassed=reason==='completed' && hasReviewEvidence(review) && checksPassed(run,checks) && this.#outputsComplete(work,outputs) && this.#resultEvidenceComplete(work,run);
       const authorization=work.authorization;
       const automaticHandoff=authorization?.actor.kind==='host' && authorization.actor.source==='bus-auto-start' && deliverables.length===0;
       if(authorization?.autoAccept && (authorization.actor.kind==='user' || automaticHandoff || verification!==null) && run.verificationPassed) {
@@ -339,6 +346,10 @@ export class LoomStore {
     });
   }
   #outputsComplete(work,outputs) { return work.outputs.every(o=>!o.required || Object.hasOwn(outputs,o.name)); }
+  #resultEvidenceComplete(work,run) {
+    return work.outputs.every(output=>!output.evidence || (!output.required && !Object.hasOwn(run.outputs,output.name)) ||
+      run.resultEvidence?.some(receipt=>receipt.name===output.name && receipt.kind===output.evidence && receipt.status==='found'));
+  }
   #acceptanceRetryTarget(input,resultVersion) {
     const work=this.#required('work',input.workId);
     this.#version(work,input,true);
@@ -349,7 +360,7 @@ export class LoomStore {
     requireValue(run.status==='completed' && run.workId===work.id && run.resultVersion===result.version,'运行与结果版本不符','CONFLICT');
     requireValue(run.review?.source==='acceptance-error' && result.review?.source==='acceptance-error','当前预验收意见已更新','INVALID_STATE');
     requireValue(this.#outputsComplete(work,run.outputs),'须先补全必需输出','MISSING_OUTPUT');
-    requireValue(checksPassed(run,run.checkResults),'须先处理未通过或缺失的客观检查','NOT_READY');
+    requireValue(checksPassed(run,run.checkResults) && this.#resultEvidenceComplete(work,run),'须先处理未通过或缺失的客观证据','NOT_READY');
     const candidate=run.reports.find(report=>report.source.callId===run.reportCallId);
     requireValue(run.observation?.completion?.reason==='completed' && (run.reportFormat!=='bilingual-v1' || candidate?.report.document || Object.keys(run.outputs).length),'须先补齐本次执行的报告证据','NOT_READY');
     return {work,run};
@@ -776,12 +787,17 @@ export class LoomStore {
   }
   getWorkspace(id) { return this.#get('workspace',id); }
   getWork(id) { return this.#get('work',id); }
+  findIntentContinuation(requestId,sessionId) {
+    if(typeof requestId!=='string') return null;
+    const row=this.#db.prepare(`SELECT body FROM intents WHERE json_extract(body,'$.continuation.requestId')=? AND json_extract(body,'$.continuation.sessionId')=?`).get(requestId,sessionId);
+    return row ? recordBody('intent',row) : null;
+  }
   getIntent(id) { return this.#get('intent',id); }
   prepareIntentContinuation(input,sessionId,cursor=-1,replaceRequestId) {
     return this.#transaction(()=>{
       const intent=this.#required('intent',input.intentId);
       this.#workspace(input.workspaceId);
-      if(intent.workspaceId===input.workspaceId && intent.continuation &&
+      if(intent.workspaceId===input.workspaceId && intent.continuation && intent.continuation.requestId!==replaceRequestId &&
          (input.expectedVersion===intent.version || input.expectedVersion===intent.continuation.expectedVersion)) return intent;
       this.#version({...intent,version:intent.version??1},input,true);
       requireValue(intent.status==='pending','请求已关联工作','CONFLICT');
@@ -791,6 +807,7 @@ export class LoomStore {
         intent.projectSelection={actor:{kind:'user'},at:now()};
       }
       intent.version=input.expectedVersion+1;
+      delete intent.dispatchIssue;
       intent.continuation={sessionId,requestId:randomUUID(),cursor,expectedVersion:input.expectedVersion};
       return this.#put('intent',intent);
     });
@@ -892,7 +909,7 @@ export class LoomStore {
         nextCursor:rows.length>limit?`v1.${page.at(-1).seq}.${upper}.${key}`:null};
     },'DEFERRED');
   }
-  #commandIdentity(input,actor,coordinatorSessionId) {
+  #commandIdentity(input,actor,coordinatorSessionId,requestOrigin) {
     requireValue(actor && ['user','agent'].includes(actor.kind),'调用身份须为user或agent','FORBIDDEN');
     requireValue(input && typeof input==='object','命令格式错误');
     if(isUserCleanupCommand(input.type)) requireValue(actor.kind==='user','取消提案或删除记录须由用户提交','FORBIDDEN');
@@ -902,7 +919,9 @@ export class LoomStore {
       actor.sessionId===coordinatorSessionId,'此操作仅供当前总控会话使用','FORBIDDEN');
     actor={kind:actor.kind,...(actor.sessionId===undefined?{}:{sessionId:text(actor.sessionId,'会话ID')})};
     if(input.idempotencyKey!==undefined) text(input.idempotencyKey,'幂等键');
-    return {actor,key:input.idempotencyKey,hash:fingerprint({input,actor})};
+    const origin=requestOrigin===undefined?undefined:{sessionId:requestOrigin.sessionId,messageId:requestOrigin.messageId};
+    const key=input.idempotencyKey===undefined || origin===undefined ? input.idempotencyKey : `loom-dispatch:${fingerprint({key:input.idempotencyKey,origin})}`;
+    return {actor,key,hash:fingerprint({input,actor,origin})};
   }
   #replayCommand({key,hash}) {
     if(key===undefined) return undefined;
@@ -911,18 +930,23 @@ export class LoomStore {
     requireValue(previous.fingerprint===hash,'幂等键已用于其他命令或身份','CONFLICT');
     return JSON.parse(previous.result);
   }
-  replayCommand(input,actor) {
-    return this.#replayCommand(this.#commandIdentity(input,actor));
+  replayCommand(input,actor,requestOrigin) {
+    return this.#replayCommand(this.#commandIdentity(input,actor,undefined,requestOrigin));
   }
-  command(effectiveInput,actor,{identityInput=effectiveInput,coordinatorSessionId,busLaunch,waitEvidence=[]}={}) {
-    const identity=this.#commandIdentity(identityInput,actor,coordinatorSessionId), input=effectiveInput;
+  command(effectiveInput,actor,{identityInput=effectiveInput,coordinatorSessionId,busLaunch,waitEvidence=[],dispatchEvidence,requestOrigin,acceptanceEvidence}={}) {
+    const identity=this.#commandIdentity(identityInput,actor,coordinatorSessionId,requestOrigin), input=effectiveInput;
     requireValue(input && typeof input==='object','命令格式错误');
     requireValue(input.type===identityInput.type,'命令类型与原始请求不符');
     actor=identity.actor;
     return this.#transaction(()=>{
       const previous=this.#replayCommand(identity);
       if(previous!==undefined) return previous;
-      const value=this.#execute(input,actor,busLaunch,waitEvidence),target=value.use??value.workflow??value;
+      if(dispatchEvidence) requireValue(!this.#dispatchExists(dispatchEvidence.request),'当前请求已有派发，请查询已有工作','CONFLICT');
+      const value=this.#execute(input,actor,busLaunch,waitEvidence,dispatchEvidence,requestOrigin,acceptanceEvidence),target=value.use??value.workflow??value;
+      if(dispatchEvidence) {
+        const intentId=dispatchEvidence.request.intentId ?? this.#intentForOrigin(dispatchEvidence.request)?.id;
+        if(intentId) this.#linkIntent(intentId,target.workspaceId,value.use?'use':'work',target.id);
+      }
       const deleted=input.type==='use.delete' || input.type==='work.delete';
       const result=deleted?{id:target.id,deleted:true}:value;
       if(deleted) this.#event(input.type,target,actor,{version:target.version});
@@ -1030,6 +1054,8 @@ export class LoomStore {
         scope:stage.scope,model:use.execution.model,permissionPreset:use.execution.permissionPreset,checks:stage.checks,inputs,outputs:stage.outputs,manualGate:stage.manualGate});
       work.id=ids.get(stage.id);work.useId=use.id;work.stageId=stage.id;
       work.definitionSnapshot={description:definition.description,knowledge:definition.knowledge};
+      if(use.dispatchEvidence) work.dispatchEvidence={...use.dispatchEvidence,stageId:stage.id,
+        sources:use.dispatchEvidence.sources.filter(source=>source.stageId===undefined || source.stageId===stage.id)};
       work.dependsOn=stage.dependsOn.map(id=>ids.get(id));
       const verifiedHandoff=actor.kind==='host' && dependencies.has(stage.id) && (stage.outputs.some(output=>output.required) || stage.checks.length>0);
       this.#confirmWork(work,actor,use.execution.autoAccept || verifiedHandoff);this.#put('work',work);
@@ -1045,7 +1071,37 @@ export class LoomStore {
     if(!settings.busAutoStart || settings.version!==launch.settingsVersion || execution.model===null || fingerprint(execution.model)!==fingerprint(launch.model) || execution.permissionPreset!==settings.permissionPreset) return null;
     return {kind:'host',source:'bus-auto-start',sessionId:actor.sessionId,settingsVersion:settings.version};
   }
-  #execute(input, actor, busLaunch, waitEvidence) {
+  #intentForOrigin({sessionId,messageId}) {
+    const row=this.#db.prepare(`SELECT body FROM intents WHERE json_extract(body,'$.origin.sessionId')=? AND json_extract(body,'$.origin.messageId')=?`).get(sessionId,messageId);
+    return row ? recordBody('intent',row) : null;
+  }
+  #dispatchExists({sessionId,messageId}) {
+    return Boolean(this.#db.prepare(`SELECT id FROM uses WHERE json_extract(body,'$.dispatchEvidence.request.sessionId')=? AND json_extract(body,'$.dispatchEvidence.request.messageId')=?
+      UNION ALL SELECT id FROM works WHERE json_extract(body,'$.useId') IS NULL AND json_extract(body,'$.dispatchEvidence.request.sessionId')=? AND json_extract(body,'$.dispatchEvidence.request.messageId')=? LIMIT 1`)
+      .get(sessionId,messageId,sessionId,messageId));
+  }
+  #checkDispatchDefinition(evidence,definition,adHoc) {
+    requireValue(evidence.sources.every(source=>source.stageId===undefined || definition.stages.some(stage=>stage.id===source.stageId)),
+      '查证引用对应的步骤不存在','DISPATCH_SOURCE_INVALID');
+    requireValue(definition.stages.every(stage=>evidence.requiredSourceIds.every(id=>evidence.sources.some(source=>source.id===id &&
+      (source.stageId===undefined || source.stageId===stage.id)))),'每个步骤须采用本项目的必读依据','DISPATCH_EVIDENCE_REQUIRED');
+    if(adHoc && evidence.sources.length) {
+      requireValue(definition.stages.every(stage=>stage.instructions.trim() && stage.outputs.some(output=>output.required && output.evidence)),
+        '每个基于项目依据的步骤需要完成条件和至少一个带 file 或 source 证据的必需输出','DISPATCH_OUTCOME_REQUIRED');
+    }
+  }
+  #linkIntent(id,workspaceId,kind,targetId) {
+    const intent=this.#required('intent',id);
+    if(intent.status==='resolved') {
+      requireValue(intent.workspaceId===workspaceId && intent[`${kind}Id`]===targetId,'意图已关联其他目标','CONFLICT');return intent;
+    }
+    requireValue(intent.workspaceId===null || intent.workspaceId===workspaceId,'须沿用用户指定的项目','WORKSPACE_MISMATCH');
+    intent.status='resolved';intent.workspaceId=workspaceId;intent[`${kind}Id`]=targetId;intent.resolvedAt=now();
+    delete intent.dispatchIssue;
+    intent.version=(intent.version??1)+1;
+    return this.#put('intent',intent);
+  }
+  #execute(input, actor, busLaunch, waitEvidence, dispatchEvidence, requestOrigin, acceptanceEvidence) {
     const timestamp=now();
     if(input.reviewRequired!==undefined) requireValue(typeof input.reviewRequired==='boolean','先审阅须为布尔值');
     if(input.type==='work.resolveWait') {
@@ -1132,6 +1188,21 @@ export class LoomStore {
       this.#db.prepare('INSERT INTO settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(JSON.stringify(settings));
       return this.getSettings();
     }
+    if(input.type==='intent.defer') {
+      requireValue(actor.kind==='agent' && requestOrigin && requestOrigin.sessionId===actor.sessionId,'须在原总控请求中保留派发查证问题','FORBIDDEN');
+      const workspace=this.#workspace(input.workspaceId);
+      requireValue(requestOrigin.workspaceId===undefined || requestOrigin.workspaceId===workspace.id,'须沿用原请求所属项目','WORKSPACE_MISMATCH');
+      requireValue(['no_match','forbidden','unavailable','ambiguous'].includes(input.reason),'请选择查证问题原因');
+      const message=text(input.message,'查证问题');requireValue(message.length<=400,'查证问题最多400字符');
+      requireValue(!this.#dispatchExists(requestOrigin),'当前请求已有派发，请查询已有工作','CONFLICT');
+      const existing=requestOrigin.intentId? this.#required('intent',requestOrigin.intentId):this.#intentForOrigin(requestOrigin);
+      const intent=existing??{id:randomUUID(),text:requestOrigin.text,status:'pending',version:0,createdAt:timestamp,actor,
+        origin:{sessionId:actor.sessionId,messageId:requestOrigin.messageId},workspaceId:workspace.id};
+      requireValue(intent.status==='pending' && intent.workspaceId===workspace.id,'请继续处理同一项目的待办请求','CONFLICT');
+      intent.dispatchIssue={reason:input.reason,message,at:timestamp};
+      intent.version++;
+      return this.#put('intent',intent);
+    }
     if(input.type==='intent.create') {
       return this.#put('intent',{id:randomUUID(),text:text(input.text,'意图'),workspaceId:null,status:'pending',version:1,createdAt:timestamp,actor});
     }
@@ -1146,17 +1217,11 @@ export class LoomStore {
       return this.#put('intent',intent);
     }
     if(input.type==='intent.resolve') {
-      const intent=this.#required('intent',input.intentId);this.#workspace(input.workspaceId);
+      this.#workspace(input.workspaceId);
       requireValue((input.workId!==undefined)!==(input.useId!==undefined),'须指定一个工作或使用目标');
       const kind=input.workId!==undefined?'work':'use',id=input[`${kind}Id`],target=this.#required(kind,id);
       requireValue(target.workspaceId===input.workspaceId,'意图目标须同项目','WORKSPACE_MISMATCH');
-      if(intent.status==='resolved') {
-        requireValue(intent.workspaceId===input.workspaceId && intent[`${kind}Id`]===id,'意图已关联其他目标','CONFLICT');return intent;
-      }
-      requireValue(intent.workspaceId===null || intent.workspaceId===input.workspaceId,'须沿用用户指定的项目','WORKSPACE_MISMATCH');
-      intent.status='resolved';intent.workspaceId=input.workspaceId;intent[`${kind}Id`]=id;intent.resolvedAt=timestamp;
-      intent.version=(intent.version??1)+1;
-      return this.#put('intent',intent);
+      return this.#linkIntent(input.intentId,input.workspaceId,kind,id);
     }
     if(input.type==='workflow.create') {
       this.#workspace(input.workspaceId);
@@ -1185,9 +1250,11 @@ export class LoomStore {
       if(workflow) {this.#version(workflow,input,true);requireValue(workflow.status==='available','历史来源不可直接使用','INVALID_STATE');}
       const workspaceId=workflow?workflow.workspaceId:input.workspaceId;this.#workspace(workspaceId);
       const definition=definitionSchema(workflow?{title:workflow.title,description:workflow.description,knowledge:workflow.knowledge,parameters:workflow.parameters,stages:workflow.stages}:input.definition,input.stageInputs);
+      if(dispatchEvidence) this.#checkDispatchDefinition(dispatchEvidence,definition,workflow===null);
       const use={id:randomUUID(),workspaceId,workflowId:workflow?.id??null,workflowVersion:workflow?.version??null,
         version:1,status:'proposed',definitionSnapshot:definition,parameters:parameterValues(definition,input.parameters),
-        execution:this.#execution(input),confirmation:null,workIds:[],stageWorkIds:{},createdAt:timestamp,updatedAt:timestamp};
+        execution:this.#execution(input),confirmation:null,workIds:[],stageWorkIds:{},createdAt:timestamp,updatedAt:timestamp,
+        ...(dispatchEvidence ? {dispatchEvidence}: {})};
       const launch=this.#autoStart(input,actor,busLaunch,use.execution,definition.stages.flatMap(stage=>stage.checks));
       if(launch) {
         use.execution.permissionPreset=busLaunch.permissionPreset;
@@ -1210,6 +1277,7 @@ export class LoomStore {
       requireValue(use.status==='proposed','仅待确认提案可修改','INVALID_STATE');
       if(input.definition!==undefined || input.stageInputs!==undefined) {
         use.definitionSnapshot=definitionSchema(input.definition===undefined?use.definitionSnapshot:input.definition,input.stageInputs);
+        if(use.dispatchEvidence) this.#checkDispatchDefinition(use.dispatchEvidence,use.definitionSnapshot,input.definition!==undefined || use.workflowId===null);
         if(input.definition!==undefined && use.workflowId!==null) {use.sourceWorkflowId=use.workflowId;use.sourceWorkflowVersion=use.workflowVersion;use.workflowId=null;use.workflowVersion=null;}
       }
       use.parameters=parameterValues(use.definitionSnapshot,input.parameters??use.parameters);
@@ -1227,6 +1295,7 @@ export class LoomStore {
       this.#version(use,input,true);
       requireValue(use.status==='proposed','仅待确认提案可确认','INVALID_STATE');this.#workspace(use.workspaceId);
       requireValue(use.execution.model,'须选择本次模型','INVALID_INPUT');
+      if(use.dispatchEvidence) this.#checkDispatchDefinition(use.dispatchEvidence,use.definitionSnapshot,use.workflowId===null);
       return this.#materializeUse(use,actor,timestamp);
     }
     if(['work.confirm','work.authorize','use.authorize'].includes(input.type)) {
@@ -1277,6 +1346,10 @@ export class LoomStore {
         requireValue(dependency.workspaceId===input.workspaceId,'依赖任务须属于同一工作区','WORKSPACE_MISMATCH');
       }
       const work=this.#newWork(input);
+      if(dispatchEvidence) {
+        this.#checkDispatchDefinition(dispatchEvidence,{stages:[{id:null,instructions:work.description,outputs:work.outputs}]},true);
+        work.dispatchEvidence=dispatchEvidence;
+      }
       for(const ref of Object.values(work.inputs)) if(ref.kind==='result') {
         const upstream=this.#required('work',ref.workId);
         requireValue(upstream.workspaceId===work.workspaceId,'输入来源须同项目','WORKSPACE_MISMATCH');
@@ -1418,6 +1491,14 @@ export class LoomStore {
       const run=this.#required('run',input.runId);
       requireValue(run.status==='completed','运行须正常完成','INVALID_STATE');
       requireValue(this.#outputsComplete(work,run.outputs),'须补全必需输出','MISSING_OUTPUT');
+      requireValue(this.#resultEvidenceComplete(work,run),'须补全可核对的结果证据','MISSING_EVIDENCE');
+      if(work.outputs.some(output=>output.evidence && (output.required || Object.hasOwn(run.outputs,output.name)))) {
+        requireValue(run.verificationPassed,'须通过本次结果证据复核后验收','RESULT_EVIDENCE_UNVERIFIED');
+        requireValue(acceptanceEvidence?.runId===run.id && acceptanceEvidence.resultVersion===run.resultVersion &&
+          sameResultEvidence(run.resultEvidence,acceptanceEvidence.receipts) &&
+          sameResultEvidence(run.resultEvidence.filter(item=>item.kind==='file'),acceptanceEvidence.readFiles()),
+          '本次结果证据已变化或不可用，请恢复原版本或发起返工','RESULT_EVIDENCE_CHANGED');
+      }
       work.status='accepted';
       work.result.acceptance={actor,at:timestamp,runId:run.id,workVersion:work.version,resultVersion:work.result.version};
       return this.#saveWork(work);

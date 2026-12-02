@@ -14,14 +14,14 @@ const phrase = (value, max) => typeof value === 'string' && value.trim() && valu
 const validDraft = (ok, message) => requireValue(ok, message, 'MANUAL_DRAFT_INVALID');
 const skillPath = path => /(?:^|\/)SKILL\.md$/i.test(path);
 
-function projectPath(value, code = 'MANUAL_PATH') {
+export function projectPath(value, code = 'MANUAL_PATH') {
   const parts = typeof value === 'string' ? value.replaceAll('\\', '/').split('/') : [];
   requireValue(phrase(value, 512) && !/[:*?"<>|\x00-\x1f]/.test(value) && parts.every(part => part && part !== '.' && part !== '..' && !/[ .]$/.test(part) && !/^\.git$/i.test(part) && !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part)), '请选择项目内的相对文件路径。', code);
   return parts.join('/');
 }
 
 // Resolve only explicitly selected files; directory links, junctions and file links are excluded.
-async function locate(root, name) {
+export async function locate(root, name) {
   let path = root, entry;
   const parts = name.split('/');
   try {
@@ -38,7 +38,7 @@ async function locate(root, name) {
   return { path, entry };
 }
 
-async function readSource(file, name, remaining) {
+export async function readSource(file, name, remaining) {
   const handle = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const stat = await handle.stat();

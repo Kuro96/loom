@@ -1,6 +1,7 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, relative, resolve, sep} from 'node:path';
+import {readRunFile} from './project-evidence.mjs';
 
 const error=(code,message)=>Object.assign(new Error(message),{code});
 
@@ -57,5 +58,12 @@ export async function previewTarget(store,controlPath,registry,request) {
   if(!Number.isSafeInteger(index)||index<0||!files||index>=files.length) throw error('NOT_FOUND','未找到交付文件');
   const workspace=registry.get(work.workspaceId), run=store.getRun(runId);
   if(!workspace || !run || run.workId!==workId) throw error('NOT_FOUND','交付文件所属项目或执行不可用');
-  return {sessionId:run.sessionId,path:await deliveryPath(workspace.path,files[index].path)};
+  const path=await deliveryPath(workspace.path,files[index].path);
+  const key=path=>process.platform==='win32'?path.toLowerCase():path;
+  const proof=run.resultEvidence?.find(receipt=>receipt.kind==='file' && receipt.status==='found' && key(receipt.locator)===key(path));
+  if(proof) {
+    const current=readRunFile(workspace,path,run);
+    if(current.status!=='found' || current.revision!==proof.revision) throw error('RESULT_EVIDENCE_CHANGED','交付文件已变化，请恢复本次验收版本');
+  }
+  return {sessionId:run.sessionId,path};
 }

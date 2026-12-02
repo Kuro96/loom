@@ -8,6 +8,7 @@ import {draftFromManual, generateManualDraft} from './host/manual-workflow.mjs';
 import { createLoomContext } from './context/index.mjs';
 import {contextError} from './context/budget.mjs';
 import {githubRefReader} from './host/github-ref.mjs';
+import {createProjectEvidence} from './host/project-evidence.mjs';
 import {loomDirectory} from './bootstrap.mjs';
 
 export const name='loom';
@@ -42,11 +43,18 @@ async function initialize(ctx,config,bindingReady,directory,controlPath) {
   ctx.effect(()=>()=>worker.dispose(),'loom: worker binding');
   let engine;
   const getWork=workId=>store.getWork(workId);
+  const projectEvidence=createProjectEvidence(config.dispatchSources,id=>{
+    if(id===workspace.workspaceId) return null;
+    const project=ctx.workspaceRegistry.get(id);
+    if(project===undefined) return null;
+    return {id:project.id,path:project.path,title:project.title,knowledge:store.getWorkspace(id)?.knowledge??''};
+  });
   const context=await createLoomContext(ctx,{
     directory:join(directory,'context'),workspaceId:workspace.workspaceId,
     getSettings:()=>store.getSettings(),query:request=>store.query(request),
     searchProjectSessions:request=>engine.searchProjectSessions(request),
-    command:(request,actor)=>engine.command(request,{kind:'agent',...(actor?.sessionId?{sessionId:actor.sessionId}:{})}),
+    projectEvidence,findContinuation:(requestId,sessionId)=>store.findIntentContinuation(requestId,sessionId),
+    command:(request,actor,origin)=>engine.command(request,{kind:'agent',...(actor?.sessionId?{sessionId:actor.sessionId}:{})},origin),
     modelCatalog:()=>ctx.sessionController.modelCatalog(),
     resolveBus:id=>ctx.sessionController.resolveAgent(id),
     projectCoordination:{getWork,githubRef:githubRefReader(config.githubRef),executeDecision(request,actor,scope,waitEvidence){
@@ -58,7 +66,7 @@ async function initialize(ctx,config,bindingReady,directory,controlPath) {
     }},
   });
   ctx.effect(()=>()=>context.dispose(),'loom: context');
-  engine=new LoomEngine(ctx,store,context,{intervalMs:config.intervalMs ?? 2000,bindWorker:worker.bindAgent});
+  engine=new LoomEngine(ctx,store,context,{intervalMs:config.intervalMs ?? 2000,bindWorker:worker.bindAgent,projectEvidence});
   bindingReady.resolve({async bindAgent(agent){await context.bindAgent(agent);await worker.bindAgent(agent);}});
   await context.bindCurrent();
   for(const agent of ctx.agents.list()) {await context.bindAgent(agent);await worker.bindAgent(agent);}
@@ -95,13 +103,14 @@ async function initialize(ctx,config,bindingReady,directory,controlPath) {
     if(!old) throw contextError('NOT_FOUND','找不到待处理请求');
     const savedReceipt=old.workspaceId===workspaceId ? old.continuation : null;
     if((old.version??1)!==expectedVersion && savedReceipt?.expectedVersion!==expectedVersion) throw contextError('CONFLICT','请求已变化，请重新打开后继续');
-    if(savedReceipt?.acceptedAt) return {intent:old,sessionId:savedReceipt.sessionId,requestId:savedReceipt.requestId};
+    const retry=old.status==='pending' && old.dispatchIssue!==undefined && old.version===expectedVersion;
+    if(savedReceipt?.acceptedAt && !retry) return {intent:old,sessionId:savedReceipt.sessionId,requestId:savedReceipt.requestId};
     const receiptFor=(intent,{sessionId,requestId})=>({intent,sessionId,requestId});
     if(savedReceipt && old.status==='resolved' && (await observeIntent(savedReceipt)).delivered)
       return receiptFor(store.acceptIntentContinuation(intentId,savedReceipt.requestId,savedReceipt.sessionId),savedReceipt);
     if(old.status!=='pending') throw contextError('CONFLICT','请求已关联工作');
     let replaceRequestId;
-    if(old.continuation && !savedReceipt) {
+    if(old.continuation && (!savedReceipt || retry)) {
       const reviewed=await observeIntent(old.continuation);
       const undelivered=!old.continuation.acceptedAt && !reviewed.delivered && !reviewed.state.running && !reviewed.state.queue?.length;
       if(!reviewed.ended && !undelivered) throw contextError('CONFLICT','总控还在处理原项目，请等原对话回复后再变更项目');
@@ -120,7 +129,7 @@ async function initialize(ctx,config,bindingReady,directory,controlPath) {
     const {sessionId,requestId,acceptedAt}=confirmed.continuation;
     if(!acceptedAt) {
       const receipt=await engine.native.prompt(sessionId,requestId,
-        `已确认所属项目「${project.title}」。请继续处理：${confirmed.text}\n续办的是 ${intentId}，按此 ID 查询请求。先查本项目可复用的工作流和已有工作，再按原请求派发或给建议。项目执行者能查证的材料交给它查证；按本次派发回执回复。`);
+        `已确认所属项目「${project.title}」。请继续处理：${confirmed.text}\n续办的是 ${intentId}，按此 ID 查询请求。先查本项目可复用的工作流、已有工作及当前阶段依据，再按原请求派发或给建议；按本次回执回复。`);
       if(receipt.accepted!==true) throw contextError('LOOM_INTENT_DELIVERY_UNCONFIRMED','总控尚未确认收到请求，请重试');
     }
     return receiptFor(store.acceptIntentContinuation(intentId,requestId,sessionId),confirmed.continuation);

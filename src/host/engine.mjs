@@ -1,4 +1,4 @@
-import { isUserCleanupCommand } from '../core/schema.mjs';
+import { isUserCleanupCommand, sameResultEvidence } from '../core/schema.mjs';
 import { NativeHarness, NativeRunFailure, sameModel } from './native.mjs';
 import { foldRunEvents, sameReportInvocation } from './events.mjs';
 import { runChecks } from './checks.mjs';
@@ -7,6 +7,7 @@ import { isAcceptanceFailure } from '../context/acceptance.mjs';
 import { redact } from '../context/budget.mjs';
 import { isProjectCoordinatorSessionId } from '../context/project-coordinator.mjs';
 import { isInvestigationSessionId } from '../core/investigation.mjs';
+import {readResultEvidence,readRunFile} from './project-evidence.mjs';
 
 const MAX_DELIVERIES=3;
 const MAX_PROJECT_COORDINATORS=2;
@@ -15,7 +16,7 @@ const MAX_FINAL_QUESTION_READS=3;
 /** Persist intent before sending and reconcile native execution before acceptance. */
 export class LoomEngine {
   constructor(ctx,store,context,options={}) {
-    this.ctx=ctx; this.store=store; this.context=context;
+    this.ctx=ctx; this.store=store; this.context=context; this.projectEvidence=options.projectEvidence;
     this.abort=new AbortController();
     this.native=new NativeHarness(ctx,this.abort.signal,options.bindWorker??null);
     this.intervalMs=options.intervalMs ?? 2000;
@@ -56,14 +57,17 @@ export class LoomEngine {
     this.timer.unref();
   }
 
-  async command(input,actor) {
+  async command(input,actor,origin) {
     if(input.type==='work.retryAcceptance') return this.retryAcceptance(input,actor);
     if(isUserCleanupCommand(input.type)) return this.store.command(input,actor);
     if(input.type==='work.resolveWait') throw Object.assign(new Error('复查结果须由当前项目的协调会话提交'),{code:'FORBIDDEN'});
     if(input.type==='work.addReport') {
       return this.store.command(input,actor,{coordinatorSessionId:this.context.getBus()?.sessionId});
     }
-    const previous=this.store.replayCommand(input,actor);
+    const scopedDispatch=origin && ['work.create','workflow.start','use.create','intent.defer'].includes(input.type);
+    const requestOrigin=scopedDispatch ? origin.requestOrigin : undefined;
+    if(scopedDispatch) origin.dispatch.assertCurrent(requestOrigin);
+    const previous=this.store.replayCommand(input,actor,requestOrigin);
     if(previous!==undefined) return previous;
     this.store.syncWorkspaces(this.native.workspaces());
     if(input.type==='work.create' && input.sessionId) await this.native.validateAssociation(input.workspaceId,input.sessionId);
@@ -84,7 +88,7 @@ export class LoomEngine {
       if(input.permissionPreset!==undefined) this.validatePermission(input.permissionPreset);
       if(input.roleModels) for(const model of Object.values(input.roleModels)) if(model!==null) await this.native.validateModel(model);
     }
-    let request=input,busLaunch;
+    let request=input,busLaunch,dispatchEvidence,acceptanceEvidence;
     if(['work.create','workflow.start','use.create'].includes(input.type)) {
       const settings=this.store.getSettings();
       const sessionId=actor.kind==='agent' ? this.context.getBus()?.sessionId : undefined;
@@ -100,7 +104,30 @@ export class LoomEngine {
         busLaunch={sessionId,settingsVersion:settings.version,model,permissionPreset};
       }
     }
-    const result=this.store.command(request,actor,{identityInput:input,busLaunch});
+    if(input.type==='work.accept' && actor.kind==='user') {
+      const work=this.store.getWork(input.workId),run=this.store.getRun(input.runId);
+      if(work?.status==='review' && work.version===input.expectedVersion && work.result.runId===run?.id && run.verificationPassed && run.resultEvidence?.length) {
+        const workspace=this.ctx.workspaceRegistry.get(work.workspaceId);
+        if(workspace===undefined) throw Object.assign(new Error('验收工作区已不可用'),{code:'NOT_FOUND'});
+        const workspacePath=workspace.path;
+        const receipts=await readResultEvidence(workspace,work.outputs,run.outputs,this.projectEvidence,this.abort.signal,run);
+        if(this.ctx.workspaceRegistry.get(workspace.id)?.path!==workspacePath) throw Object.assign(new Error('验收工作区已变化'),{code:'CONFLICT'});
+        acceptanceEvidence={runId:run.id,resultVersion:run.resultVersion,receipts,readFiles:()=>{
+          if(this.ctx.workspaceRegistry.get(workspace.id)?.path!==workspacePath) throw Object.assign(new Error('验收工作区已变化'),{code:'CONFLICT'});
+          return run.resultEvidence.filter(item=>item.kind==='file').map(item=>({name:item.name,kind:item.kind,...readRunFile(workspace,item.locator,run)}));
+        }};
+      }
+    }
+    if(scopedDispatch) {
+      if(actor.kind!=='agent' || actor.sessionId!==this.context.getBus()?.sessionId) throw Object.assign(new Error('总控会话已切换，请在当前会话继续'),{code:'CONFLICT'});
+      origin.dispatch.assertCurrent(requestOrigin);
+      if(input.type!=='intent.defer') {
+        const ws=input.type==='workflow.start' ? this.store.getWorkflow(input.workflowId)?.workspaceId : input.workspaceId;
+        if(ws && (requestOrigin.workspaceId!==undefined || input.citations!==undefined || origin.dispatch.required(ws)))
+          dispatchEvidence=origin.dispatch.adopt(ws,input.citations??[],requestOrigin);
+      }
+    }
+    const result=this.store.command(request,actor,{identityInput:input,busLaunch,dispatchEvidence,requestOrigin,acceptanceEvidence});
     if(['work.pause','work.cancel'].includes(input.type)) {
       for(const task of this.verifications.values()) if(task.workId===input.workId) task.controller.abort();
     }
@@ -466,19 +493,27 @@ export class LoomEngine {
     if(workspace===undefined) throw new Error('验收时工作区已不存在');
     const checks=await runChecks(workspace.path,run.checks,{commandConsent:run.checksConsent!==null && run.checksConsent!==undefined,signal,subprocess:this.ctx.subprocess});
     if(this.currentRun(runId,signal)===null) return;
+    const resultEvidence=work.outputs.some(output=>output.evidence) ? await readResultEvidence(workspace,work.outputs,candidate?.report.outputs??{},this.projectEvidence,signal,run) : undefined;
+    if(this.currentRun(runId,signal)===null) return;
     let review;
-    if(checks.some(check=>!check.passed)) review={passed:false,summary:'客观验收条件尚未全部通过',source:'checks',evidence:checks};
+    if(resultEvidence?.some(item=>item.status!=='found')) review={passed:false,summary:'缺少可核对的结果证据',source:'result-evidence',evidence:resultEvidence};
+    else if(checks.some(check=>!check.passed)) review={passed:false,summary:'客观验收条件尚未全部通过',source:'checks',evidence:checks};
     else {
-      review=await this.evaluateAcceptance(this.store.getWork(run.workId),{...this.store.getRun(runId),summary,...(reportCallId===undefined?{}:{outputs:candidate.report.outputs})},checks,signal);
+      review=await this.evaluateAcceptance(this.store.getWork(run.workId),{...this.store.getRun(runId),summary,...(reportCallId===undefined?{}:{outputs:candidate.report.outputs}),...(resultEvidence===undefined?{}:{resultEvidence})},checks,signal);
       if(this.currentRun(runId,signal)===null) return;
       if(review.source==='acceptance-error') this.store.updateRun(runId,{diagnostic:review.summary});
     }
     if(this.currentRun(runId,signal)===null) return;
+    if(review.passed && resultEvidence?.length) {
+      const observed=await readResultEvidence(workspace,work.outputs,candidate.report.outputs,this.projectEvidence,signal,run);
+      if(this.currentRun(runId,signal)===null) return;
+      if(!sameResultEvidence(resultEvidence,observed)) review={passed:false,summary:'结果证据在预验收期间已变化',source:'result-evidence',evidence:observed};
+    }
     // Legacy named handoffs retain their acceptance contract; text alone is not a new worker document.
     if(review.passed && run.reportFormat==='bilingual-v1' && !candidate?.report.document && !Object.keys(candidate?.report.outputs??{}).length) {
       review={passed:false,source:'native-report',summary:'本次执行缺少实施者的双语报告，请核对摘要或要求补充。',evidence:{preAcceptance:review}};
     }
-    const finish={reason:completion.reason,summary,eventCursor:completion.endSeq,checks,review,...(reportCallId===undefined?{}:{reportCallId})};
+    const finish={reason:completion.reason,summary,eventCursor:completion.endSeq,checks,review,...(reportCallId===undefined?{}:{reportCallId}),...(resultEvidence===undefined?{}:{resultEvidence})};
     if(observation.questionReceipts?.some(receipt=>receipt.status!=='settled' && observation.questionCalls.some(call=>call.callSeq===receipt.callSeq))) {
       return this.finishWithQuestions(runId,finish,signal);
     }

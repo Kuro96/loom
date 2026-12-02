@@ -39,9 +39,12 @@ export function declarations(items=[]) {
     object(item,'字段');field(item.name);
     requireValue(item.description===undefined || typeof item.description==='string','字段说明须为文字');
     requireValue(item.required===undefined || typeof item.required==='boolean','required须为布尔值');
-    return {name:item.name,description:item.description??'',required:item.required??false,...(Object.hasOwn(item,'default')?{default:item.default}:{})};
+    requireValue(item.evidence===undefined || ['file','source'].includes(item.evidence),'输出证据须为 file 或 source');
+    return {name:item.name,description:item.description??'',required:item.required??false,...(Object.hasOwn(item,'default')?{default:item.default}:{}),
+      ...(item.evidence===undefined?{}:{evidence:item.evidence})};
   });
-  requireValue(new Set(result.map(item=>item.name)).size===result.length,'字段名须唯一');return result;
+  requireValue(new Set(result.map(item=>item.name)).size===result.length,'字段名须唯一');
+  requireValue(result.filter(item=>item.evidence).length<=8,'每项工作最多八份结果证据');return result;
 }
 function checkInputCount(inputs) {requireValue(Object.keys(inputs).length<=100,'输入最多100项');}
 export function inputsSchema(inputs={},kind='stage') {
@@ -204,4 +207,12 @@ export function parameterValues(definition,values={}) {
     if(ref.kind==='parameter') requireValue(readPath(result,ref.path).found,`参数路径不存在：${ref.path.join('.')}`);
   }
   return result;
+}
+
+/** Observation times can change; every result identity and revision must agree. */
+export function sameResultEvidence(expected,observed) {
+  return Array.isArray(observed) && Array.isArray(expected) && expected.length===observed.length && expected.every((item,index)=>{
+    const next=observed[index];
+    return item.status==='found' && next.status==='found' && ['name','kind','locator','revision'].every(key=>item[key]===next[key]);
+  });
 }

@@ -139,6 +139,8 @@ async function resolveDisplayed(request,{query,state,config}) {
 export function commandSummary(result,config) {
   const target=result.use??result;
   const waiting=target.status==='proposed' || target.status==='awaiting_model';
+  if(target.dispatchIssue) return assertQueryBudget({id:target.id,workspaceId:target.workspaceId,status:target.status,version:target.version,
+    waitingFor:'dispatch_evidence',issue:target.dispatchIssue,nextAction:'在「待处理」查看这条请求，补充线索或重试查证。'},config);
   const notice=waiting?{waitingFor:'user_confirmation',nextAction:'在工作台「工作 → 待处理」打开本次提案，核对项目、输入、输出、完成条件、模型及操作范围后确认。'}:{};
   let summary={...summarizeValue(result),...notice};
   if(jsonBytes(summary)>config.queryMaxBytes) {
@@ -151,7 +153,7 @@ export function commandSummary(result,config) {
 
 const REPORT_GUIDANCE='跟进时，用 loom_query 查询本项目 kind:work、categories:["interaction"] 及用户所指的工作。按 workId 查询 run，按 reportCallId 核对本次已选报告、等待原因和预验收证据；用有界详情读完整内容。处理需要用户决定的工作时（区别于只读进度查询），总控必须用 work.addReport:{workId,runId,expectedVersion,title,document:{english,chinese},idempotencyKey?} 追加独立的决定说明；需要归纳时可追加综合报告。查看 work.documents 避免重复。结合证据写清选项及影响，优先使用可用且适用的报告技能，先用简短英文陈述，再忠实译为中文。实施者原文与总控说明分开保留，预验收结论仅作证据。';
 
-const PROPOSAL_GUIDANCE='项目和目标明确后先查可用工作流及重复工作。咨询时给建议；要求执行时，有适用工作流用 workflow.start，否则按现有线索用 use.create 派发一次性工作。可由项目执行者定位的材料，把查找与核对列为首步和交付。同一轮只发布一批。要求先审阅时传 reviewRequired:true，发布后按回执报告状态。用户要求保存时才建模板。重复请求展示既有记录，追加要求沿用目标和版本。只有第一步也取决于用户决定时，才以用户原话保存或复用 intent.create 并询问；派发后用 intent.resolve 关联。';
+const PROPOSAL_GUIDANCE='项目和目标明确后先查可用工作流、重复工作及适用的项目依据。咨询时给建议；要求执行时，有适用工作流用 workflow.start，否则按现有线索用 use.create 派发一次性工作。可由项目执行者定位的材料，把查找与核对列为首步和交付。同一轮只发布一批。要求先审阅时传 reviewRequired:true，发布后按回执报告状态。用户要求保存时才建模板。重复请求展示既有记录，追加要求沿用目标和版本。只有第一步也取决于用户决定时，才以用户原话保存或复用 intent.create 并询问；派发后用 intent.resolve 关联。';
 
 export const BUS_TOOL_GUIDANCE = `面向用户统一使用“项目、工作、工作流”。项目对应原生Workspace；工作完成一组具体输入的目标；工作流保存可复用步骤说明。use是内部提案和工作归组记录。
 ${PROPOSAL_GUIDANCE}普通回执说明项目、工作和下一步；影响决定时再列出相关检查或权限。工作台与总控读取同一份持久记录。
@@ -162,9 +164,12 @@ ${PROPOSAL_GUIDANCE}普通回执说明项目、工作和下一步；影响决定
 const QUERY_DESCRIPTION='查询项目、工作、工作流及内部记录。JSON {kind:work|workflow|use|workspace|intent|run|event|control|rework|bus.history|bus.display,workspaceId?,workflowId?,workId?,useId?,legacy?:false|true|"all",status?,categories?,after?,limit?}。列表以nextCursor作为after；rework需要workId。详情加detail:true、精确目标ID（workId/workflowId/useId/workspaceId/runId/intentId/eventId/controlId）、section?:顶层字段名或字段路径数组、offset?:0、limit?。详情text为所选值JSON的Unicode字符片段；按next请求全部页，拼接text后JSON.parse。revision变化须从0重读。全部输出受queryMaxBytes限制。用户说“第二项”等序号时，以 {kind:"bus.display",position:2,replyId?} 核对已发布清单和对象当前版本，再用明确 ID、当前版本提交操作。其他清单或来源不明时先澄清。';
 const COMMAND_DESCRIPTION=`提交工作提案与普通业务修改，JSON {type,idempotencyKey?,expectedVersion?,...fields}。${PROPOSAL_GUIDANCE}
 use.create:{workspaceId,definition,parameters?,stageInputs?,model?,permissionPreset?,autoAccept?,reviewRequired?}执行一次；workflow.start:{workflowId,expectedVersion,parameters?,stageInputs?,model?,permissionPreset?,autoAccept?,reviewRequired?}使用已有工作流。两者返回{use,works}；proposed 表示等待确认，confirmed 表示已生成工作并进入调度。use.update:{useId,expectedVersion,definition?,parameters?,stageInputs?,model?,permissionPreset?,autoAccept?}编辑待确认提案；stageInputs 为 [{stageId,name,value}]。
-workflow.create:{workspaceId,title,description?,knowledge?,parameters?,stages,sourceWorkIds?,sourceVersions?}保存至少一步的工作流定义，执行提案经 workflow.start 另建。完成后保存需同项目已验收 sourceWorkIds 及精确 sourceVersions。workflow.update:{workflowId,expectedVersion,definition}只影响后续使用。definition:{title,description?,knowledge?,parameters?:[{name,description?,required?,default?}],stages:[{id,title,instructions?,scope?,dependsOn?,manualGate?,checks?,inputs?,outputs?}]}；步骤 inputs 为具名{kind:value,value}|{kind:parameter,path}|{kind:output,stageId,output,path?}，outputs 为 [{name,description?,required?}]。
+workflow.create:{workspaceId,title,description?,knowledge?,parameters?,stages,sourceWorkIds?,sourceVersions?}保存至少一步的工作流定义，执行提案经 workflow.start 另建。完成后保存需同项目已验收 sourceWorkIds 及精确 sourceVersions。workflow.update:{workflowId,expectedVersion,definition}只影响后续使用。definition:{title,description?,knowledge?,parameters?:[{name,description?,required?,default?}],stages:[{id,title,instructions?,scope?,dependsOn?,manualGate?,checks?,inputs?,outputs?}]}；步骤 inputs 为具名{kind:value,value}|{kind:parameter,path}|{kind:output,stageId,output,path?}，outputs 为 [{name,description?,required?,evidence?:file|source}]，file 核对项目内文本凭据，source 重读标为 result: true 的来源核对本次回执。根据实际完成条件选择凭据。
 work.create:{workspaceId,title,description?,scope?,model?,permissionPreset?,sessionId?,dependsOn?,manualGate?,checks?,inputs?,outputs?,reviewRequired?}创建独立工作；queued 表示进入调度，awaiting_model 表示等待确认。输入采用 value 或 {kind:result,workId,output,path?}。work.steer:{workId,text,expectedVersion}用于正在调度或运行的工作；work.rework:{workId,feedback,expectedVersion}先查 rework，有消费者时等待用户确认影响和重跑范围。work.pause/work.cancel/work.resume:{workId,expectedVersion?}；待补外部信息由用户在工作台提交。work.setModel:{workId,model}；work.setChecks:{workId,checks}。
-intent.create:{text} 保存待澄清请求；intent.resolve:{intentId,workspaceId,workId?|useId?} 关联同项目的一个目标。workspace.setKnowledge/workflow.setKnowledge:{对应ID,knowledge,expectedVersion?}。提案确认、模型及命令检查同意、授权、关卡与验收由用户 API 提交。`;
+一次性派发最小示例（替换值，未用字段省略）：
+{"type":"use.create","workspaceId":"项目ID","definition":{"title":"本次目标","stages":[{"id":"perform","title":"当前步骤","instructions":"做法和完成标准","scope":"本次允许范围","outputs":[{"name":"receipt","description":"结果凭据","required":true,"evidence":"file"}]}]},"citations":[{"ref":"本轮读取返回的ref","quote":"对应原文"}]}。
+输出名用英文标识。checks 是可省略的数组，仅接受 {kind:"file",path,contains?} 或 {kind:"command",command,args?}；项目材料及交付要求写在 instructions，只有实际需绑定的数据才声明 inputs（对象）。文件证据已由宿主读取，通常无需另填文件检查。
+派发 work.create/use.create/workflow.start 可附 citations:[{ref,quote,stageId?}]，只引用本轮读取的本项目依据；标为 required 的来源必须实际查证并引用。intent.defer:{workspaceId,reason,message} 保留当前用户原话及明确阻塞，reason 为 no_match|forbidden|unavailable|ambiguous，message 是需要解决的具体问题。intent.create:{text} 保存待澄清请求；intent.resolve:{intentId,workspaceId,workId?|useId?} 关联同项目的一个目标。workspace.setKnowledge/workflow.setKnowledge:{对应ID,knowledge,expectedVersion?}。提案确认、模型及命令检查同意、授权、关卡与验收由用户 API 提交。`;
 
 const AUTHORITY_FIELDS=new Set(['actor','authorization','modelConsent','checksConsent','confirmation']);
 function toolRequest(args,name) {
@@ -191,9 +196,14 @@ function scopedWaitQuery(request,scope) {
   throw contextError('FORBIDDEN','自动复查只能查询本项目及当前外部操作');
 }
 
-export function createContextTools({defineTool,query,command,state,config,sessionId,stageDisplay,searchProjectSessions,readProjectGithubRef,waitScope=()=>null}) {
+export function createContextTools({defineTool,query,command,state,config,sessionId,stageDisplay,searchProjectSessions,readProjectGithubRef,dispatch,waitScope=()=>null}) {
   return [
-    ['loom_query',QUERY_DESCRIPTION+' 外部等待时可查询 {kind:"project.sessionSearch",workId,query,offset?,beforeSeq?}，搜索本项目会话并返回有来源的摘录；next 非空时可原样查询下一页。',request=>querySummary(scopedWaitQuery(request,waitScope()),{query,state,config:config(),searchProjectSessions,readProjectGithubRef})],
+    ['loom_query',QUERY_DESCRIPTION+' 派发前：{kind:"project.sources",workspaceId} 列出项目规则与业务状态来源；{kind:"project.source",workspaceId,sourceId,offset?} 读取并返回原文和引用 ref。外部等待时可查询 {kind:"project.sessionSearch",workId,query,offset?,beforeSeq?}，按 next 续页。',request=>{
+      const scope=waitScope(),budget=config();
+      if(dispatch && scope===null && request.kind==='project.sources') return assertQueryBudget(dispatch.catalog(request.workspaceId),budget);
+      if(dispatch && scope===null && request.kind==='project.source') return dispatch.read(request.workspaceId,request.sourceId,request.offset,budget.queryMaxBytes);
+      return querySummary(scopedWaitQuery(request,scope),{query,state,config:budget,searchProjectSessions,readProjectGithubRef});
+    }],
     ['loom_command',COMMAND_DESCRIPTION+REPORT_GUIDANCE+' work.resolveWait:{workId,expectedVersion,operationId,sources:[string],action:"continue"|"wait"|"ask",idempotencyKey?}。继续时附 information（交接给原工作会话）；复查时附 condition、checkMethod、nextCheckAt；只有关键线索缺失时用 ask 并附具体 missingInformation。',async request=>commandSummary(await command(request,{kind:'agent',sessionId}),config())],
     ['loom_focus','保存项目、工作、工作流焦点。JSON {workspaceId?,workflowId?,workId?,useId?,constraints?,references?,latestIntent?}。向用户发布可按序号指代的清单时，单独调用 {display:[{kind,id},...]}，按实际展示顺序传入项目(workspace)、工作(work)、工作流(workflow)或批次(use)。把返回的 text 原样作为最终回复；同一轮正式回复匹配后，编号才可引用。',async request=>{
       if(waitScope()!==null) throw contextError('FORBIDDEN','自动复查不更新用户会话焦点');
